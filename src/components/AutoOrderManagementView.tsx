@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { soundFX } from '../utils/sound';
 import { withAuthHeaders } from '../utils/authHeaders';
+import { useApp } from '../context/AppContext';
 import { GuildConfigPortal } from './GuildConfigPortal';
 
 export type AutoOrderStatus =
@@ -144,6 +145,9 @@ interface OrderLiveGlorySnapshot {
   runningCount?: number;
   containerCount?: number;
   uptime?: string;
+  gamesPlayed?: number;
+  lastMatchAt?: string;
+  region?: string;
   lastUpdatedAt: string;
   errors?: string[];
 }
@@ -414,6 +418,10 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
   onToast,
   initialSubTab,
 }) => {
+  const { user } = useApp();
+  const isMasterGloryAdmin = Boolean(
+    user?.email && user.email.trim().toLowerCase() === 'sawrikasuraj759@gmail.com'
+  );
   const [subTab, setSubTab] = useState<AutoOrderSubTab>(initialSubTab || 'orders');
   useEffect(() => {
     if (initialSubTab) {
@@ -516,6 +524,19 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
   const [loadingLiveData, setLoadingLiveData] = useState(false);
   const [liveSubTab, setLiveSubTab] = useState<'groups' | 'coupons' | 'transactions' | 'notifications'>('groups');
 
+  // Live Auto-Refreshing "CLAN · GROUP MAP" Card state
+  const [selectedLiveGroupId, setSelectedLiveGroupId] = useState<string>('');
+  const [liveGroupCard, setLiveGroupCard] = useState<{
+    groupId: string;
+    snapshot: any;
+    cardHtml: string;
+    fetchedAt: string;
+  } | null>(null);
+  const [loadingLiveGroupCard, setLoadingLiveGroupCard] = useState(false);
+  const [autoRefreshLiveCard, setAutoRefreshLiveCard] = useState(true);
+  const [liveCardCountdown, setLiveCardCountdown] = useState(15);
+  const [sendingLiveCardWa, setSendingLiveCardWa] = useState(false);
+
   const headersWithTenant = useCallback(
     (extra: Record<string, string> = {}) =>
       withAuthHeaders({
@@ -527,6 +548,11 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
 
   const fetchDashboard = useCallback(
     async (silent = false, force = false) => {
+      if (!isMasterGloryAdmin) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (!silent) setRefreshing(true);
       try {
         const res = await fetch(`/api/auto-orders/dashboard${force ? '?force=true' : ''}`, {
@@ -578,14 +604,18 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
         setRefreshing(false);
       }
     },
-    [headersWithTenant, settingsSynced, mappingProductId]
+    [headersWithTenant, settingsSynced, mappingProductId, isMasterGloryAdmin]
   );
 
   useEffect(() => {
+    if (!isMasterGloryAdmin) {
+      setLoading(false);
+      return;
+    }
     fetchDashboard(true, false);
     const timer = setInterval(() => fetchDashboard(true, false), 15000);
     return () => clearInterval(timer);
-  }, [fetchDashboard]);
+  }, [fetchDashboard, isMasterGloryAdmin]);
 
   const filteredOrders = useMemo(() => {
     const list = data?.orders || [];
@@ -723,42 +753,115 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
     }
   };
 
-  const handleFetchLiveFFGloryData = async (includeNotifications = false) => {
-    soundFX.playClick();
-    setLoadingLiveData(true);
-    try {
-      const url = `/api/auto-orders/ffglory/live-data${includeNotifications ? '?includeNotifications=true' : ''}`;
-      const res = await fetch(url, { headers: headersWithTenant() });
-      const json = await res.json();
-      if (json.success && json.data) {
-        setLiveData((prev) => ({
-          groups: json.data.groups || [],
-          coupons: json.data.coupons || [],
-          transactions: json.data.transactions || [],
-          notifications: includeNotifications
-            ? json.data.notifications || []
-            : prev?.notifications || [],
-          errors: json.data.errors || [],
-        }));
-        if (json.data.errors?.length) {
-          onToast(`Loaded with warnings: ${json.data.errors[0]}`, 'info');
-        } else {
-          soundFX.playSuccess();
-          onToast(
-            includeNotifications
-              ? `Fetched ${json.data.notifications?.length || 0} notifications from FFGlory.`
-              : 'Synced live FFGlory groups, coupons & transactions.',
-            'success'
-          );
+  const handleFetchLiveFFGloryData = useCallback(
+    async (includeNotifications = false, silent = false) => {
+      if (!isMasterGloryAdmin) return;
+      if (!silent) soundFX.playClick();
+      setLoadingLiveData(true);
+      try {
+        const url = `/api/auto-orders/ffglory/live-data${includeNotifications ? '?includeNotifications=true' : ''}`;
+        const res = await fetch(url, { headers: headersWithTenant() });
+        const json = await res.json();
+        if (json.success && json.data) {
+          const groupsList = json.data.groups || [];
+          setLiveData((prev) => ({
+            groups: groupsList,
+            coupons: json.data.coupons || [],
+            transactions: json.data.transactions || [],
+            notifications: includeNotifications
+              ? json.data.notifications || []
+              : prev?.notifications || [],
+            errors: json.data.errors || [],
+          }));
+          if (!selectedLiveGroupId && groupsList.length > 0) {
+            const firstActive =
+              groupsList.find((g: any) => String(g?.status || '').toLowerCase() === 'running') || groupsList[0];
+            if (firstActive?.group_id) {
+              setSelectedLiveGroupId(String(firstActive.group_id));
+            }
+          }
+          if (!silent) {
+            if (json.data.errors?.length) {
+              onToast(`Loaded with warnings: ${json.data.errors[0]}`, 'info');
+            } else {
+              soundFX.playSuccess();
+              onToast(
+                includeNotifications
+                  ? `Fetched ${json.data.notifications?.length || 0} notifications from FFGlory.`
+                  : 'Synced live FFGlory groups, coupons & transactions.',
+                'success'
+              );
+            }
+          }
+        } else if (!silent) {
+          onToast(json.message || 'Failed to load FFGlory live data', 'error');
         }
-      } else {
-        onToast(json.message || 'Failed to load FFGlory live data', 'error');
+        await fetchDashboard(true);
+      } catch {
+        if (!silent) onToast('Network error loading FFGlory live data', 'error');
+      } finally {
+        setLoadingLiveData(false);
       }
-      await fetchDashboard(true);
+    },
+    [headersWithTenant, isMasterGloryAdmin, onToast, fetchDashboard, selectedLiveGroupId]
+  );
+
+  const fetchLiveGroupCard = useCallback(
+    async (groupId: string, force = true, silent = false) => {
+      const cleanId = String(groupId || '').trim();
+      if (!cleanId || !isMasterGloryAdmin) return;
+      if (!silent) setLoadingLiveGroupCard(true);
+      try {
+        const res = await fetch(
+          `/api/auto-orders/ffglory/group-card/${encodeURIComponent(cleanId)}${force ? '?force=true' : ''}`,
+          { headers: headersWithTenant() }
+        );
+        const json = await res.json();
+        if (json.success && json.data?.cardHtml) {
+          setLiveGroupCard({
+            groupId: cleanId,
+            snapshot: json.data.snapshot,
+            cardHtml: json.data.cardHtml,
+            fetchedAt: new Date().toISOString(),
+          });
+          setLiveCardCountdown(15);
+        } else if (!silent) {
+          onToast(json.message || 'Failed to load live FFGlory group card', 'error');
+        }
+      } catch {
+        if (!silent) onToast('Network error syncing live FFGlory group card', 'error');
+      } finally {
+        if (!silent) setLoadingLiveGroupCard(false);
+      }
+    },
+    [headersWithTenant, isMasterGloryAdmin, onToast]
+  );
+
+  const handleSendLiveGroupCardToWhatsApp = async (groupId: string) => {
+    const cleanId = String(groupId || '').trim();
+    if (!cleanId || sendingLiveCardWa) return;
+    soundFX.playClick();
+    setSendingLiveCardWa(true);
+    try {
+      const res = await fetch(
+        `/api/auto-orders/ffglory/group-card/${encodeURIComponent(cleanId)}/send-whatsapp`,
+        {
+          method: 'POST',
+          headers: headersWithTenant({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ userId: tenantId }),
+        }
+      );
+      const json = await res.json();
+      if (json.success && json.sent) {
+        soundFX.playSuccess();
+        onToast(`Live Glory Card (#${cleanId}) sent to WhatsApp with 15s live auto-refresh!`, 'success');
+      } else {
+        onToast(json.message || 'Could not send live Glory Card to WhatsApp.', 'error');
+      }
     } catch {
-      onToast('Network error loading FFGlory live data', 'error');
+      onToast('Network error sending Live Glory Card to WhatsApp.', 'error');
     } finally {
-      setLoadingLiveData(false);
+      setSendingLiveCardWa(false);
     }
   };
 
@@ -1070,6 +1173,57 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
     [data?.orders]
   );
 
+  // Auto-load FFGlory live groups when viewing Live Glory or FFGlory Panel
+  useEffect(() => {
+    if (!isMasterGloryAdmin) return;
+    if ((subTab === 'glory' || subTab === 'ffglory') && data?.settings?.hasApiKey && data?.settings?.hasMasterKey) {
+      if (!liveData && !loadingLiveData) {
+        void handleFetchLiveFFGloryData(false, true);
+      }
+    }
+  }, [subTab, isMasterGloryAdmin, data?.settings?.hasApiKey, data?.settings?.hasMasterKey, liveData, loadingLiveData, handleFetchLiveFFGloryData]);
+
+  // Auto-select active group ID for Live Card preview
+  useEffect(() => {
+    if (selectedLiveGroupId) return;
+    const firstActiveGroup =
+      liveData?.groups?.find((g: any) => String(g?.status || '').toLowerCase() === 'running') ||
+      liveData?.groups?.[0];
+    if (firstActiveGroup?.group_id) {
+      setSelectedLiveGroupId(String(firstActiveGroup.group_id));
+      return;
+    }
+    const firstOrderGroup = launchedGuildOrders.find((o) => o.delivery?.groupId)?.delivery?.groupId;
+    if (firstOrderGroup) {
+      setSelectedLiveGroupId(String(firstOrderGroup));
+    }
+  }, [selectedLiveGroupId, liveData?.groups, launchedGuildOrders]);
+
+  // Fetch initial card immediately when selectedLiveGroupId changes
+  useEffect(() => {
+    if (!isMasterGloryAdmin || !selectedLiveGroupId) return;
+    if (subTab === 'glory' || subTab === 'ffglory') {
+      void fetchLiveGroupCard(selectedLiveGroupId, true, false);
+    }
+  }, [selectedLiveGroupId, subTab, isMasterGloryAdmin, fetchLiveGroupCard]);
+
+  // 15-second live auto-refresh loop for the CLAN · GROUP MAP card
+  useEffect(() => {
+    if (!isMasterGloryAdmin || !selectedLiveGroupId || !autoRefreshLiveCard) return;
+    if (subTab !== 'glory' && subTab !== 'ffglory') return;
+
+    const ticker = setInterval(() => {
+      setLiveCardCountdown((prev) => {
+        if (prev <= 1) {
+          void fetchLiveGroupCard(selectedLiveGroupId, true, true);
+          return 15;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(ticker);
+  }, [isMasterGloryAdmin, selectedLiveGroupId, autoRefreshLiveCard, subTab, fetchLiveGroupCard]);
+
   const selectedMappingProduct = useMemo(
     () => (data?.products || []).find((p) => p.id === mappingProductId) || null,
     [data?.products, mappingProductId]
@@ -1085,6 +1239,18 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
       { id: 'sg', region_name: 'Singapore', region_code: 'SG', tier: 'basic', enabled: true },
     ];
   }, [data?.settings?.cachedPricing]);
+
+  if (!isMasterGloryAdmin) {
+    return (
+      <div className="rounded-2xl bg-[#0d1424] border border-amber-500/40 p-8 text-center space-y-3">
+        <Shield className="w-8 h-8 text-amber-400 mx-auto" />
+        <h3 className="text-base font-bold text-white">Glory Bot &amp; FFGlory API Console Locked</h3>
+        <p className="text-xs text-slate-400 max-w-md mx-auto">
+          The FFGlory API &amp; Glory Bot Auto-Order system is strictly restricted to Master Admin (<span className="font-mono text-amber-300">sawrikasuraj759@gmail.com</span>).
+        </p>
+      </div>
+    );
+  }
 
   if (loading && !data) {
     return (
@@ -2140,122 +2306,260 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
         </div>
       )}
 
-      {/* TAB 1D: LIVE GLORY MONITOR */}
+      {/* TAB 1D: LIVE GLORY MONITOR (LIVE AUTO-REFRESHING CLAN · GROUP MAP + ACTIVE GROUPS) */}
       {subTab === 'glory' && (
-        <div className="rounded-2xl bg-[#0e0a1a] border border-purple-500/30 overflow-hidden">
-          <div className="p-4 border-b border-purple-500/20 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Live Guild Glory &amp; Active Clan Group Monitor</span>
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Real-time telemetry fetched directly from FFGlory API (<span className="font-mono text-slate-300">get-glory</span> &amp; <span className="font-mono text-slate-300">get-clan-info</span>) with built-in rate-limit protection.
-              </p>
+        <div className="space-y-5">
+          {/* Interactive Live Auto-Refreshing CLAN · GROUP MAP Card Preview */}
+          <div className="rounded-2xl bg-[#0a0a0f] border border-amber-500/35 overflow-hidden shadow-2xl">
+            <div className="p-4 border-b border-amber-500/20 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#0e0c14]">
+              <div>
+                <h3 className="text-sm font-bold text-amber-200 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Live Auto-Refreshing Glory Bot Card (ffglory.pro)</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Real-time clan &amp; bot telemetry synced directly from <span className="font-mono text-amber-300">https://ffglory.pro</span>
+                  {liveGroupCard?.fetchedAt ? ` · Last sync ${new Date(liveGroupCard.fetchedAt).toLocaleTimeString()}` : ''}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {((liveData?.groups?.length || 0) > 0 || launchedGuildOrders.length > 0) && (
+                  <select
+                    value={selectedLiveGroupId}
+                    onChange={(e) => setSelectedLiveGroupId(e.target.value)}
+                    className="bg-[#080d18] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                  >
+                    {(liveData?.groups || []).map((g: any) => (
+                      <option key={`ff-${g.group_id}`} value={String(g.group_id)}>
+                        Group #{g.group_id} · Clan {g.clan_id} ({String(g.region || 'sg').toUpperCase()} · {g.status})
+                      </option>
+                    ))}
+                    {launchedGuildOrders
+                      .filter((o) => !(liveData?.groups || []).some((g: any) => String(g.group_id) === String(o.delivery?.groupId)))
+                      .map((o) => (
+                        <option key={`ord-${o.id}`} value={String(o.delivery?.groupId)}>
+                          Order {o.id} · Group #{o.delivery?.groupId}
+                        </option>
+                      ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.playClick();
+                    setAutoRefreshLiveCard((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold cursor-pointer whitespace-nowrap ${
+                    autoRefreshLiveCard
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>{autoRefreshLiveCard ? `LIVE ${liveCardCountdown}s` : 'AUTO OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadingLiveGroupCard || !selectedLiveGroupId}
+                  onClick={() => {
+                    soundFX.playClick();
+                    void fetchLiveGroupCard(selectedLiveGroupId, true, false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveGroupCard ? 'animate-spin' : ''}`} />
+                  <span>Refresh Now</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={sendingLiveCardWa || !selectedLiveGroupId}
+                  onClick={() => handleSendLiveGroupCardToWhatsApp(selectedLiveGroupId)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingLiveCardWa ? 'Sending...' : 'Send Live Card (WA)'}</span>
+                </button>
+              </div>
             </div>
-            <span className="text-xs font-mono text-purple-300">
-              {launchedGuildOrders.length} launched group{launchedGuildOrders.length === 1 ? '' : 's'}
-            </span>
+
+            <div className="p-4 flex justify-center bg-[#060609]">
+              {!selectedLiveGroupId ? (
+                <div className="py-10 text-center space-y-2.5">
+                  <Trophy className="w-8 h-8 text-amber-400/60 mx-auto" />
+                  <p className="text-sm font-medium text-slate-300">No active FFGlory group selected yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => handleFetchLiveFFGloryData(false)}
+                    disabled={loadingLiveData}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveData ? 'animate-spin' : ''}`} />
+                    <span>Sync Active Groups from ffglory.pro</span>
+                  </button>
+                </div>
+              ) : liveGroupCard?.cardHtml ? (
+                <div className="w-full max-w-[440px] rounded-2xl overflow-hidden border border-amber-500/30 shadow-[0_20px_60px_rgba(0,0,0,0.7)] bg-[#0b0b0e]">
+                  <iframe
+                    title={`Live Glory Group ${liveGroupCard.groupId}`}
+                    srcDoc={liveGroupCard.cardHtml}
+                    sandbox="allow-scripts"
+                    className="w-full h-[715px] border-0 block"
+                  />
+                </div>
+              ) : (
+                <div className="py-12 text-center space-y-2">
+                  <RefreshCw className="w-6 h-6 text-amber-400 animate-spin mx-auto" />
+                  <p className="text-xs text-slate-400">Fetching live clan telemetry &amp; rendering card for Group #{selectedLiveGroupId}...</p>
+                </div>
+              )}
+            </div>
           </div>
 
-          {launchedGuildOrders.length === 0 ? (
-            <div className="p-10 text-center space-y-3">
-              <Trophy className="w-7 h-7 text-purple-500/60 mx-auto" />
-              <p className="text-sm font-medium text-slate-300">No Glory Bot groups launched yet.</p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Once a Guild order completes Phase 6 launch on FFGlory Panel, live glory points, clan level, member count, and group uptime appear here.
-              </p>
-              <button
-                type="button"
-                onClick={() => setSubTab('guild')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Open Guild Portal Tester</span>
-              </button>
+          <div className="rounded-2xl bg-[#0e0a1a] border border-purple-500/30 overflow-hidden">
+            <div className="p-4 border-b border-purple-500/20 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Live Guild Glory &amp; Active Clan Group Monitor</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Real-time telemetry fetched directly from FFGlory API (<span className="font-mono text-slate-300">my-groups</span>, <span className="font-mono text-slate-300">get-glory</span> &amp; <span className="font-mono text-slate-300">get-clan-info</span>).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingLiveData}
+                  onClick={() => handleFetchLiveFFGloryData(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveData ? 'animate-spin' : ''}`} />
+                  <span>Sync FFGlory Groups</span>
+                </button>
+                <span className="text-xs font-mono text-purple-300">
+                  {launchedGuildOrders.length} order{launchedGuildOrders.length === 1 ? '' : 's'}
+                </span>
+              </div>
             </div>
-          ) : (
-            <div className="divide-y divide-purple-500/15">
-              {launchedGuildOrders.map((order) => {
-                const glory = order.liveGlory;
-                const isSyncing = refreshingGloryId === order.id;
-                return (
-                  <div
-                    key={order.id}
-                    className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-purple-950/20 transition-colors"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-sm font-bold text-white">{order.id}</span>
-                        <span className="text-xs font-mono text-purple-300">
-                          Group: {order.delivery?.groupId}
-                        </span>
-                        <span className="text-xs font-mono text-slate-400">
-                          · Clan: {order.delivery?.clanId || order.guildConfig?.clanId || '—'}
-                        </span>
-                        <span className="text-xs font-mono text-cyan-300">
-                          · {(order.delivery?.region || order.guildConfig?.regionId || '—').toUpperCase()}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-500">· {order.mode}</span>
-                      </div>
-                      <div className="text-xs text-slate-300">
-                        Customer: <span className="text-white font-medium">{order.customerName}</span> (+{order.customerNumber})
-                        {' · '}Selected: <span className="font-mono text-purple-300">{order.botQuantity || 4} BOTS</span>
-                        {' · '}API Bots: <span className="font-mono text-emerald-400">{order.delivery?.botCount ?? '—'}</span>
-                      </div>
-                      {glory ? (
-                        <div className="flex items-center gap-4 flex-wrap pt-1 text-xs font-mono tabular-nums">
-                          <span className="text-amber-300 font-bold">
-                            Glory: {glory.currentGlory ?? '—'}
-                          </span>
-                          {glory.clanName && <span className="text-slate-200">Clan: {glory.clanName}</span>}
-                          {glory.clanLevel !== undefined && (
-                            <span className="text-slate-300">Lv.{glory.clanLevel}</span>
-                          )}
-                          {glory.memberCount !== undefined && (
-                            <span className="text-slate-300">Members: {glory.memberCount}</span>
-                          )}
-                          <span className="text-emerald-400">Status: {glory.groupStatus}</span>
-                          <span className="text-slate-500 text-[11px]">
-                            Updated {new Date(glory.lastUpdatedAt).toLocaleTimeString()}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-slate-500 pt-0.5">
-                          Live glory not fetched yet — click Refresh Live Glory to query FFGlory API.
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={isSyncing}
-                        onClick={() => handleRefreshOrderLiveGlory(order.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                        <span>{isSyncing ? 'Fetching...' : 'Refresh Live Glory'}</span>
-                      </button>
+            {launchedGuildOrders.length === 0 ? (
+              <div className="p-8 text-center space-y-3">
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  Direct groups from your <span className="font-mono text-amber-300">ffglory.pro</span> panel show in the Live Card above. WhatsApp customer Guild orders will also appear in this list automatically.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('guild')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Open Guild Portal Tester</span>
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-purple-500/15">
+                {launchedGuildOrders.map((order) => {
+                  const glory = order.liveGlory;
+                  const isSyncing = refreshingGloryId === order.id;
+                  return (
+                    <div
+                      key={order.id}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-purple-950/20 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-sm font-bold text-white">{order.id}</span>
+                          <span className="text-xs font-mono text-purple-300">
+                            Group: {order.delivery?.groupId}
+                          </span>
+                          <span className="text-xs font-mono text-slate-400">
+                            · Clan: {order.delivery?.clanId || order.guildConfig?.clanId || '—'}
+                          </span>
+                          <span className="text-xs font-mono text-cyan-300">
+                            · {(order.delivery?.region || order.guildConfig?.regionId || '—').toUpperCase()}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500">· {order.mode}</span>
+                        </div>
+                        <div className="text-xs text-slate-300">
+                          Customer: <span className="text-white font-medium">{order.customerName}</span> (+{order.customerNumber})
+                          {' · '}Selected: <span className="font-mono text-purple-300">{order.botQuantity || 4} BOTS</span>
+                          {' · '}API Bots: <span className="font-mono text-emerald-400">{order.delivery?.botCount ?? '—'}</span>
+                        </div>
+                        {glory ? (
+                          <div className="flex items-center gap-4 flex-wrap pt-1 text-xs font-mono tabular-nums">
+                            <span className="text-amber-300 font-bold">
+                              Glory: {glory.currentGlory ?? '—'}
+                            </span>
+                            {glory.clanName && <span className="text-slate-200">Clan: {glory.clanName}</span>}
+                            {glory.clanLevel !== undefined && (
+                              <span className="text-slate-300">Lv.{glory.clanLevel}</span>
+                            )}
+                            {glory.memberCount !== undefined && (
+                              <span className="text-slate-300">Members: {glory.memberCount}</span>
+                            )}
+                            {glory.gamesPlayed !== undefined && (
+                              <span className="text-sky-300">Games: {glory.gamesPlayed}</span>
+                            )}
+                            <span className="text-emerald-400">Status: {glory.groupStatus}</span>
+                            <span className="text-slate-500 text-[11px]">
+                              Updated {new Date(glory.lastUpdatedAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 pt-0.5">
+                            Live glory not fetched yet — click Refresh Live Glory to query FFGlory API.
+                          </div>
+                        )}
+                      </div>
 
-                      {order.portalToken && (
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         <button
                           type="button"
-                          onClick={() =>
-                            setPortalPreview({ orderId: order.id, token: order.portalToken! })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          disabled={isSyncing}
+                          onClick={() => handleRefreshOrderLiveGlory(order.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Live Card</span>
+                          <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                          <span>{isSyncing ? 'Fetching...' : 'Refresh Live Glory'}</span>
                         </button>
-                      )}
+
+                        {order.delivery?.groupId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLiveGroupId(String(order.delivery!.groupId!));
+                              void fetchLiveGroupCard(String(order.delivery!.groupId!), true, false);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer whitespace-nowrap"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Load Live Card</span>
+                          </button>
+                        )}
+
+                        {order.portalToken && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPortalPreview({ orderId: order.id, token: order.portalToken! })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Portal</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -2603,20 +2907,40 @@ export const AutoOrderManagementView: React.FC<AutoOrderManagementViewProps> = (
                           <th className="py-2 px-3">Region</th>
                           <th className="py-2 px-3">Status</th>
                           <th className="py-2 px-3 text-right">Bots</th>
+                          <th className="py-2 px-3 text-right">Games</th>
                           <th className="py-2 px-3 text-right">Uptime</th>
+                          <th className="py-2 px-3 text-right">Live Card</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
                         {liveData.groups.map((g, i) => (
-                          <tr key={g.group_id || i}>
+                          <tr key={g.group_id || i} className="hover:bg-slate-800/30">
                             <td className="py-2.5 px-3 text-white">{g.group_id}</td>
                             <td className="py-2.5 px-3 text-slate-300">{g.clan_id}</td>
-                            <td className="py-2.5 px-3 text-cyan-300">{g.region}</td>
+                            <td className="py-2.5 px-3 text-cyan-300">{String(g.region || '—').toUpperCase()}</td>
                             <td className="py-2.5 px-3 text-emerald-400">{g.status}</td>
                             <td className="py-2.5 px-3 text-right text-slate-300">
                               {g.running_count ?? 0}/{g.container_count ?? 0}
                             </td>
+                            <td className="py-2.5 px-3 text-right text-sky-300">
+                              {g.games_played ?? 0}
+                            </td>
                             <td className="py-2.5 px-3 text-right text-slate-400">{g.uptime || '—'}</td>
+                            <td className="py-2.5 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const gId = String(g.group_id || '');
+                                  setSelectedLiveGroupId(gId);
+                                  setSubTab('glory');
+                                  void fetchLiveGroupCard(gId, true, false);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black cursor-pointer whitespace-nowrap"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>Live Card</span>
+                              </button>
+                            </td>
                           </tr>
                         ))}
                       </tbody>

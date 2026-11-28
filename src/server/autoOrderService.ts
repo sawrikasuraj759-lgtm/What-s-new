@@ -27,6 +27,7 @@ import {
 } from './ffgloryClient';
 import type { BusinessPayEvent } from './businessPayService';
 import { extractPaymentReceiptWithAI, type ReceiptOcrData } from './receiptOcrService';
+import { adminStore } from './adminStore';
 import {
   renderGuildConfigCardPng,
   renderProcessingCardPng,
@@ -130,7 +131,13 @@ export interface OrderLiveGlorySnapshot {
   groupStatus: string;
   runningCount?: number;
   containerCount?: number;
+  runningGroups?: number;
+  totalGroups?: number;
   uptime?: string;
+  gamesPlayed?: number;
+  lastMatchAt?: string;
+  groupCreatedAt?: string;
+  region?: string;
   lastUpdatedAt: string;
   errors?: string[];
   rawGlory?: any;
@@ -535,18 +542,63 @@ export function saveAutoOrderState(state: AutoOrderDbState): AutoOrderDbState {
   return normalized;
 }
 
+export const MASTER_GLORY_ADMIN_EMAIL = 'sawrikasuraj759@gmail.com';
+export const MASTER_GLORY_BUSINESS_TENANT = 'user_sawrikasuraj759_gmail_com__business';
+
+export function isMasterGloryAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === MASTER_GLORY_ADMIN_EMAIL);
+}
+
+export function isMasterGloryAdminTenant(tenantId: string): boolean {
+  const clean = sanitizeTenantId(tenantId);
+  const base = clean.replace(/__business$/, '');
+  if (
+    base === 'user_sawrikasuraj759_gmail_com' ||
+    base === 'user-sawrikasuraj759'
+  ) {
+    return true;
+  }
+  try {
+    const cust = adminStore.getCustomer(base);
+    if (cust?.email && isMasterGloryAdminEmail(cust.email)) {
+      return true;
+    }
+  } catch {
+    // ignore lookup failure
+  }
+  return false;
+}
+
 /**
- * Resolves FFGlory credentials strictly on the server.
- * Priority: Encrypted Server Vault > Environment Variables (FFGLORY_API_KEY / FFGLORY_MASTER_KEY)
+ * Resolves FFGlory credentials strictly on the server for the Master Admin (sawrikasuraj759@gmail.com) ONLY.
+ * Non-admin Business accounts NEVER receive FFGlory credentials or environment fallback keys.
+ * Priority: Tenant Encrypted Vault > Master Admin Tenant Vault > Environment Variables
  */
 export function resolveFFGloryCredentials(tenantId: string): {
   creds: FFGloryCredentials;
   apiKeySource: 'vault' | 'env' | 'none';
   masterKeySource: 'vault' | 'env' | 'none';
 } {
+  if (!isMasterGloryAdminTenant(tenantId)) {
+    return {
+      creds: { apiKey: '', masterKey: '' },
+      apiKeySource: 'none',
+      masterKeySource: 'none',
+    };
+  }
+
   const state = getAutoOrderState(tenantId);
-  const vaultApiKey = decryptSecret(state.settings.encryptedApiKey);
-  const vaultMasterKey = decryptSecret(state.settings.encryptedMasterKey);
+  let vaultApiKey = decryptSecret(state.settings.encryptedApiKey);
+  let vaultMasterKey = decryptSecret(state.settings.encryptedMasterKey);
+
+  // If Master Admin logged in with another UID mapped to sawrikasuraj759@gmail.com, also check canonical admin vault
+  const safeId = sanitizeTenantId(tenantId);
+  if ((!vaultApiKey || !vaultMasterKey) && safeId !== MASTER_GLORY_BUSINESS_TENANT) {
+    const masterState = getAutoOrderState(MASTER_GLORY_BUSINESS_TENANT);
+    if (!vaultApiKey) vaultApiKey = decryptSecret(masterState.settings.encryptedApiKey);
+    if (!vaultMasterKey) vaultMasterKey = decryptSecret(masterState.settings.encryptedMasterKey);
+  }
+
   const envApiKey = String(process.env.FFGLORY_API_KEY || '').trim();
   const envMasterKey = String(process.env.FFGLORY_MASTER_KEY || '').trim();
 
@@ -565,30 +617,32 @@ export function resolveFFGloryCredentials(tenantId: string): {
  */
 export function getSafePublicSettings(tenantId: string) {
   const state = getAutoOrderState(tenantId);
+  const gloryAdminAuthorized = isMasterGloryAdminTenant(tenantId);
   const { creds, apiKeySource, masterKeySource } = resolveFFGloryCredentials(tenantId);
   return {
-    ffgloryEnabled: state.settings.ffgloryEnabled,
+    gloryAdminAuthorized,
+    ffgloryEnabled: gloryAdminAuthorized ? state.settings.ffgloryEnabled : false,
     operatingMode: state.settings.operatingMode,
     autoDeliverOnVerifiedPayment: state.settings.autoDeliverOnVerifiedPayment,
     supportContact: state.settings.supportContact || '0740712934',
-    guildFlowEnabled: state.settings.guildFlowEnabled !== false,
+    guildFlowEnabled: gloryAdminAuthorized ? state.settings.guildFlowEnabled !== false : false,
     welcomeOnFirstMessage: state.settings.welcomeOnFirstMessage !== false,
     guildPricing: state.settings.guildPricing || { ...DEFAULT_GUILD_PRICING },
     paymentAccount: state.settings.paymentAccount || { ...DEFAULT_PAYMENT_ACCOUNT },
     publicPortalBaseUrl: state.settings.publicPortalBaseUrl || resolvePublicPortalBaseUrl(tenantId) || '',
-    hasApiKey: Boolean(creds.apiKey),
-    apiKeyMasked: creds.apiKey ? maskSecretDisplay(creds.apiKey) : '',
-    apiKeySource,
-    hasMasterKey: Boolean(creds.masterKey),
-    masterKeyMasked: creds.masterKey ? maskSecretDisplay(creds.masterKey) : '',
-    masterKeySource,
-    lastConnectionStatus: state.settings.lastConnectionStatus,
-    lastConnectionCheckedAt: state.settings.lastConnectionCheckedAt || null,
-    lastConnectionError: state.settings.lastConnectionError || null,
-    cachedBalance: state.settings.cachedBalance || null,
-    cachedActiveGroupsCount: state.settings.cachedActiveGroupsCount ?? null,
-    cachedPricing: state.settings.cachedPricing || null,
-    cachedPricingAt: state.settings.cachedPricingAt || null,
+    hasApiKey: gloryAdminAuthorized && Boolean(creds.apiKey),
+    apiKeyMasked: gloryAdminAuthorized && creds.apiKey ? maskSecretDisplay(creds.apiKey) : '',
+    apiKeySource: gloryAdminAuthorized ? apiKeySource : 'none',
+    hasMasterKey: gloryAdminAuthorized && Boolean(creds.masterKey),
+    masterKeyMasked: gloryAdminAuthorized && creds.masterKey ? maskSecretDisplay(creds.masterKey) : '',
+    masterKeySource: gloryAdminAuthorized ? masterKeySource : 'none',
+    lastConnectionStatus: gloryAdminAuthorized ? state.settings.lastConnectionStatus : 'UNCONFIGURED',
+    lastConnectionCheckedAt: gloryAdminAuthorized ? state.settings.lastConnectionCheckedAt || null : null,
+    lastConnectionError: gloryAdminAuthorized ? state.settings.lastConnectionError || null : null,
+    cachedBalance: gloryAdminAuthorized ? state.settings.cachedBalance || null : null,
+    cachedActiveGroupsCount: gloryAdminAuthorized ? state.settings.cachedActiveGroupsCount ?? null : null,
+    cachedPricing: gloryAdminAuthorized ? state.settings.cachedPricing || null : null,
+    cachedPricingAt: gloryAdminAuthorized ? state.settings.cachedPricingAt || null : null,
   };
 }
 
@@ -642,6 +696,9 @@ export function updateAutoOrderSettings(
     clearMasterKey?: boolean;
   }
 ) {
+  if (!isMasterGloryAdminTenant(tenantId) && !isMasterGloryAdminEmail(actor)) {
+    throw new Error('FFGlory API settings are strictly restricted to Master Admin (sawrikasuraj759@gmail.com).');
+  }
   const state = getAutoOrderState(tenantId);
   const changedFields: string[] = [];
 
@@ -1808,6 +1865,13 @@ export async function fetchOrderLiveGlory(
     };
   }
 
+  if (!isMasterGloryAdminTenant(safeTenant)) {
+    return {
+      success: false,
+      message: 'FFGlory Live Glory is strictly restricted to Master Admin (sawrikasuraj759@gmail.com).',
+    };
+  }
+
   const { creds } = resolveFFGloryCredentials(safeTenant);
   if (!creds.apiKey || !creds.masterKey) {
     return { success: false, message: 'FFGlory API credentials are not configured on the server.' };
@@ -1823,7 +1887,13 @@ export async function fetchOrderLiveGlory(
       groupStatus: telemetry.groupStatus,
       runningCount: telemetry.runningCount,
       containerCount: telemetry.containerCount,
+      runningGroups: telemetry.runningGroups,
+      totalGroups: telemetry.totalGroups,
       uptime: telemetry.uptime,
+      gamesPlayed: telemetry.gamesPlayed,
+      lastMatchAt: telemetry.lastMatchAt,
+      groupCreatedAt: telemetry.createdAt,
+      region: telemetry.region,
       lastUpdatedAt: new Date().toISOString(),
       errors: telemetry.errors.length > 0 ? telemetry.errors : undefined,
       rawGlory: telemetry.rawGlory,
@@ -1888,12 +1958,19 @@ export function findOrderByPortalToken(
   return null;
 }
 
-/** Build Video-2 "CLAN · GROUP MAP" HTML App Card from Order + Live FFGlory Telemetry */
-function buildClanGroupMapHtmlFromOrder(
-  order: AutoOrder,
-  g: OrderLiveGlorySnapshot | undefined,
-  brandName: string
-): string {
+/** Build Video-2 "CLAN · GROUP MAP" HTML App Card from Live FFGlory Snapshot (shared by Order + Direct Group Live Monitor) */
+function buildClanGroupMapHtmlFromSnapshot(params: {
+  brandName: string;
+  orderId: string;
+  groupId: string;
+  clanId?: string;
+  regionFallback?: string;
+  botQtyFallback?: number;
+  groupIdsCount?: number;
+  startedAtFallback?: string;
+  g?: OrderLiveGlorySnapshot;
+}): string {
+  const { g } = params;
   const rawInfo: any = g?.rawClanInfo || {};
   const decoded: any = rawInfo?.decoded || {};
   const clanGloryObj: any = rawInfo?.clan_glory || {};
@@ -1902,17 +1979,17 @@ function buildClanGroupMapHtmlFromOrder(
   const rawGlory: any = g?.rawGlory || {};
 
   const clanId = String(
-    decoded?.clan_id || order.delivery?.clanId || order.guildConfig?.clanId || '—'
+    decoded?.clan_id || rawInfo?.clan_id || params.clanId || '—'
   );
-  const groupId = String(order.delivery?.groupId || rawGlory?.group_id || '—');
+  const groupId = String(params.groupId || rawGlory?.group_id || '—');
   const clanName = String(
     decoded?.clan_name || g?.clanName || `CLAN ${clanId}`
   );
   const regionCode = String(
     decoded?.region ||
       leaderboardObj?.region ||
-      order.delivery?.region ||
-      order.guildConfig?.regionId ||
+      g?.region ||
+      params.regionFallback ||
       'sg'
   ).toUpperCase();
   const clanLevel = decoded?.clan_level ?? g?.clanLevel ?? '—';
@@ -1935,7 +2012,7 @@ function buildClanGroupMapHtmlFromOrder(
   const captainId = decoded?.captain_id;
 
   const totalBots = Number(
-    g?.containerCount || order.delivery?.botCount || order.botQuantity || 4
+    g?.containerCount || params.botQtyFallback || 4
   );
   const runningBots = Number(
     g?.runningCount !== undefined
@@ -1948,20 +2025,62 @@ function buildClanGroupMapHtmlFromOrder(
   let updatedText = 'Just now';
   try {
     const dt = g?.lastUpdatedAt ? new Date(g.lastUpdatedAt) : new Date();
-    updatedText = dt.toLocaleTimeString('en-GB', {
+    updatedText = dt.toLocaleTimeString('en-US', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
+      hour12: true,
       timeZone: 'Asia/Colombo',
     });
   } catch {
-    updatedText = new Date().toLocaleTimeString('en-GB');
+    updatedText = new Date().toLocaleTimeString('en-US');
   }
+
+  let sinceTime = '';
+  try {
+    const startSrc = g?.lastMatchAt || g?.groupCreatedAt || params.startedAtFallback || g?.lastUpdatedAt;
+    if (startSrc) {
+      sinceTime = new Date(startSrc).toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: 'Asia/Colombo',
+      });
+    }
+  } catch {
+    sinceTime = '';
+  }
+
+  const rawDetails = Array.isArray(rawGlory?.details) ? rawGlory.details : [];
+  const totalGamesFromApi = Number(
+    g?.gamesPlayed ??
+      rawGlory?.games ??
+      rawGlory?.games_played ??
+      rawGlory?.total_games ??
+      rawGlory?.matches ??
+      rawGlory?.match_count ??
+      rawDetails.reduce((sum: number, d: any) => sum + Number(d?.games || d?.matches || 0), 0)
+  );
+  const timePrefix = g?.lastMatchAt ? 'last' : 'since';
+  const lastMatchText =
+    totalGamesFromApi > 0
+      ? `${totalGamesFromApi} games${sinceTime ? ` · ${timePrefix} ${sinceTime}` : ''}`
+      : sinceTime
+        ? `Live · ${timePrefix} ${sinceTime}`
+        : String(g?.groupStatus || 'running').toLowerCase() === 'running'
+          ? 'Active · syncing'
+          : 'Stopped';
+
+  const apiGoalPct = Number(rawGlory?.bh_goal_pct ?? rawGlory?.goal_pct);
+  const bhGoalPercent = Number.isFinite(apiGoalPct) && apiGoalPct > 0
+    ? Math.min(100, Math.max(2, Math.round(apiGoalPct)))
+    : typeof leaderboardObj?.cutoff_weekly_glory === 'number' && leaderboardObj.cutoff_weekly_glory > 0
+      ? Math.min(100, Math.max(2, Math.round((weeklyGlory / leaderboardObj.cutoff_weekly_glory) * 100)))
+      : Math.min(100, Math.max(2, Math.round((rawGroupGlory / 5000) * 100) || 2));
 
   const clanSlogan = typeof decoded?.slogan === 'string' ? decoded.slogan.trim() : '';
   const season = clanGloryObj?.season ?? rawInfo?.season;
   const weekLabel = weekObj?.week;
-  const rawDetails = Array.isArray(rawGlory?.details) ? rawGlory.details : [];
   const botAccounts = rawDetails.map((item: any) => ({
     accountId: item?.account_id !== undefined ? String(item.account_id) : undefined,
     nickname: item?.nickname ? String(item.nickname) : undefined,
@@ -1970,9 +2089,19 @@ function buildClanGroupMapHtmlFromOrder(
     creditScore: item?.credit_score,
   }));
 
+  const isRunning = String(g?.groupStatus || 'running').toLowerCase() === 'running';
+  const fallbackTotalGroups = Math.max(1, params.groupIdsCount || 1);
+  const totalGroups = g?.totalGroups && g.totalGroups > 0 ? g.totalGroups : fallbackTotalGroups;
+  const runningGroups =
+    g?.runningGroups !== undefined
+      ? g.runningGroups
+      : isRunning
+        ? fallbackTotalGroups
+        : 0;
+
   return generateClanGroupMapHtml({
-    brandName,
-    orderId: order.id,
+    brandName: params.brandName,
+    orderId: params.orderId,
     groupId,
     clanId,
     clanName,
@@ -1997,21 +2126,39 @@ function buildClanGroupMapHtmlFromOrder(
         : undefined,
     runningBots,
     totalBots,
-    runningGroups:
-      String(g?.groupStatus || 'running').toLowerCase() === 'running'
-        ? Math.max(1, order.delivery?.groupIds?.length || 1)
-        : 0,
-    totalGroups: Math.max(1, order.delivery?.groupIds?.length || 1),
+    runningGroups,
+    totalGroups,
     groupStatus: g?.groupStatus || 'running',
     uptime: g?.uptime || 'Live',
     lastUpdatedText: updatedText,
+    lastMatchText,
+    bhGoalPercent,
     refreshIntervalSec: 15,
     botAccounts,
-    height: 685,
+    height: 705,
   });
 }
 
-const LIVE_GLORY_CARD_HEIGHT = 685;
+/** Build Video-2 "CLAN · GROUP MAP" HTML App Card from Order + Live FFGlory Telemetry */
+function buildClanGroupMapHtmlFromOrder(
+  order: AutoOrder,
+  g: OrderLiveGlorySnapshot | undefined,
+  brandName: string
+): string {
+  return buildClanGroupMapHtmlFromSnapshot({
+    brandName,
+    orderId: order.id,
+    groupId: String(order.delivery?.groupId || '—'),
+    clanId: String(order.delivery?.clanId || order.guildConfig?.clanId || '—'),
+    regionFallback: order.delivery?.region || order.guildConfig?.regionId || 'sg',
+    botQtyFallback: order.delivery?.botCount || order.botQuantity || 4,
+    groupIdsCount: order.delivery?.groupIds?.length || 1,
+    startedAtFallback: order.delivery?.completedAt || order.delivery?.attemptedAt || order.updatedAt,
+    g,
+  });
+}
+
+const LIVE_GLORY_CARD_HEIGHT = 705;
 const LIVE_GLORY_SYNC_INTERVAL_MS = 15_000;
 const LIVE_GLORY_MAX_TICKS = 2160; // ~9 hours max per live group session
 
@@ -2231,6 +2378,250 @@ export async function sendLiveGloryCardToWhatsApp(
   }
 
   return { success: res.success, message: res.message, sent: sentFallback };
+}
+
+const directGroupLiveCache = new Map<string, { at: number; snapshot: OrderLiveGlorySnapshot }>();
+
+/**
+ * Fetches live FFGlory telemetry + renders the "CLAN · GROUP MAP" HTML App Card
+ * directly for ANY active FFGlory group_id (Master Admin sawrikasuraj759@gmail.com only).
+ */
+export async function fetchLiveFFGloryGroupCardData(
+  tenantId: string,
+  groupId: string,
+  options: { force?: boolean; brandName?: string } = {}
+): Promise<{
+  success: boolean;
+  message: string;
+  groupId: string;
+  snapshot?: OrderLiveGlorySnapshot;
+  cardHtml?: string;
+}> {
+  const safeTenant = sanitizeTenantId(tenantId);
+  const cleanGroupId = String(groupId || '').trim();
+  if (!cleanGroupId) {
+    return { success: false, message: 'Group ID is required.', groupId: '' };
+  }
+  if (!isMasterGloryAdminTenant(safeTenant)) {
+    return {
+      success: false,
+      message: 'FFGlory API access is strictly restricted to Master Admin (sawrikasuraj759@gmail.com).',
+      groupId: cleanGroupId,
+    };
+  }
+
+  const { creds } = resolveFFGloryCredentials(safeTenant);
+  if (!creds.apiKey || !creds.masterKey) {
+    return {
+      success: false,
+      message: 'FFGlory API credentials are not configured for Master Admin.',
+      groupId: cleanGroupId,
+    };
+  }
+
+  const cacheKey = `${safeTenant}:grp:${cleanGroupId}`;
+  const cached = directGroupLiveCache.get(cacheKey);
+  let snapshot: OrderLiveGlorySnapshot | undefined;
+
+  if (!options.force && cached && Date.now() - cached.at < 8000) {
+    snapshot = cached.snapshot;
+  } else {
+    try {
+      const telemetry = await ffgloryClient.getLiveGroupTelemetry(creds, cleanGroupId);
+      snapshot = {
+        currentGlory: telemetry.currentGlory,
+        clanName: telemetry.clanName,
+        clanLevel: telemetry.clanLevel,
+        memberCount: telemetry.memberCount,
+        groupStatus: telemetry.groupStatus,
+        runningCount: telemetry.runningCount,
+        containerCount: telemetry.containerCount,
+        runningGroups: telemetry.runningGroups,
+        totalGroups: telemetry.totalGroups,
+        uptime: telemetry.uptime,
+        gamesPlayed: telemetry.gamesPlayed,
+        lastMatchAt: telemetry.lastMatchAt,
+        groupCreatedAt: telemetry.createdAt,
+        region: telemetry.region,
+        lastUpdatedAt: new Date().toISOString(),
+        errors: telemetry.errors.length > 0 ? telemetry.errors : undefined,
+        rawGlory: telemetry.rawGlory,
+        rawClanInfo: telemetry.rawClanInfo,
+      };
+      directGroupLiveCache.set(cacheKey, { at: Date.now(), snapshot });
+    } catch (err: any) {
+      return {
+        success: false,
+        groupId: cleanGroupId,
+        snapshot: cached?.snapshot,
+        message: err?.message || 'Failed to load live FFGlory group telemetry.',
+      };
+    }
+  }
+
+  const state = getAutoOrderState(safeTenant);
+  const linkedOrder = state.orders.find(
+    (o) =>
+      o.delivery?.groupId === cleanGroupId ||
+      (Array.isArray(o.delivery?.groupIds) && o.delivery!.groupIds!.includes(cleanGroupId))
+  );
+
+  const cardHtml = buildClanGroupMapHtmlFromSnapshot({
+    brandName: options.brandName || 'YASHI HALLS',
+    orderId: linkedOrder?.id || `GRP-${cleanGroupId}`,
+    groupId: cleanGroupId,
+    clanId:
+      snapshot.rawClanInfo?.clan_id ||
+      snapshot.rawClanInfo?.decoded?.clan_id ||
+      linkedOrder?.delivery?.clanId ||
+      linkedOrder?.guildConfig?.clanId,
+    regionFallback: snapshot.region || linkedOrder?.delivery?.region || 'sg',
+    botQtyFallback: snapshot.containerCount || linkedOrder?.delivery?.botCount || 4,
+    groupIdsCount: snapshot.totalGroups || 1,
+    startedAtFallback: snapshot.groupCreatedAt || linkedOrder?.delivery?.completedAt,
+    g: snapshot,
+  });
+
+  return {
+    success: true,
+    groupId: cleanGroupId,
+    snapshot,
+    cardHtml,
+    message: 'Live FFGlory group telemetry synced.',
+  };
+}
+
+/**
+ * Sends a live "CLAN · GROUP MAP" HTML App card for ANY active FFGlory group_id to WhatsApp
+ * and keeps it auto-refreshing in-place every 15 seconds while the group is running.
+ */
+export async function sendLiveGroupCardByGroupIdToWhatsApp(
+  tenantId: string,
+  groupId: string,
+  targetJid: string,
+  dispatcher?: WhatsAppDeliveryDispatcher
+): Promise<{ success: boolean; message: string; sent?: boolean }> {
+  if (!dispatcher || !targetJid) {
+    return { success: false, message: 'WhatsApp dispatcher or target JID unavailable.', sent: false };
+  }
+  const safeTenant = sanitizeTenantId(tenantId);
+  const cleanGroupId = String(groupId || '').trim();
+  const brandName = dispatcher.getStoreName() || 'YASHI HALLS';
+
+  const res = await fetchLiveFFGloryGroupCardData(safeTenant, cleanGroupId, {
+    force: true,
+    brandName,
+  });
+  if (!res.success || !res.cardHtml) {
+    return { success: false, message: res.message, sent: false };
+  }
+
+  const cardKey = `${safeTenant}:grp:${cleanGroupId}:${targetJid}`;
+
+  if (dispatcher.sendHtmlAppCard) {
+    const existingMsgId = liveGloryCardMsgMap.get(cardKey);
+    if (existingMsgId && dispatcher.editHtmlAppCard) {
+      const edited = await dispatcher
+        .editHtmlAppCard(targetJid, existingMsgId, res.cardHtml, {
+          title: `📊 CLAN · GROUP MAP • #${cleanGroupId}`,
+          height: LIVE_GLORY_CARD_HEIGHT,
+        })
+        .catch(() => false);
+      if (edited) {
+        return { success: true, message: res.message, sent: true };
+      }
+    }
+
+    const newMsgId = await dispatcher
+      .sendHtmlAppCard(targetJid, res.cardHtml, {
+        title: `📊 CLAN · GROUP MAP • #${cleanGroupId}`,
+        height: LIVE_GLORY_CARD_HEIGHT,
+      })
+      .catch(() => null);
+
+    if (newMsgId) {
+      liveGloryCardMsgMap.set(cardKey, newMsgId);
+      clearLiveGloryAutoSync(cardKey);
+
+      if (dispatcher.editHtmlAppCard) {
+        let inFlight = false;
+        let ticks = 0;
+        let fails = 0;
+        const timer = setInterval(() => {
+          if (inFlight) return;
+          inFlight = true;
+          ticks += 1;
+          void (async () => {
+            try {
+              if (ticks > LIVE_GLORY_MAX_TICKS) {
+                clearLiveGloryAutoSync(cardKey);
+                return;
+              }
+              const msgId = liveGloryCardMsgMap.get(cardKey);
+              if (!msgId || !dispatcher.editHtmlAppCard) {
+                clearLiveGloryAutoSync(cardKey);
+                return;
+              }
+              const fresh = await fetchLiveFFGloryGroupCardData(safeTenant, cleanGroupId, {
+                force: true,
+                brandName: dispatcher.getStoreName() || 'YASHI HALLS',
+              });
+              if (!fresh.success || !fresh.cardHtml) return;
+              const ok = await dispatcher
+                .editHtmlAppCard(targetJid, msgId, fresh.cardHtml, {
+                  title: `📊 CLAN · GROUP MAP • #${cleanGroupId}`,
+                  height: LIVE_GLORY_CARD_HEIGHT,
+                })
+                .catch(() => false);
+              if (ok) {
+                fails = 0;
+              } else {
+                fails += 1;
+                if (fails >= 10) {
+                  clearLiveGloryAutoSync(cardKey);
+                  return;
+                }
+              }
+              const st = String(fresh.snapshot?.groupStatus || '').toLowerCase();
+              if (
+                st === 'stopped' ||
+                st === 'completed' ||
+                st === 'ended' ||
+                st === 'expired' ||
+                st === 'failed' ||
+                st === 'error' ||
+                st === 'cancelled' ||
+                st === 'inactive'
+              ) {
+                clearLiveGloryAutoSync(cardKey);
+              }
+            } catch {
+              // ignore transient sync error
+            } finally {
+              inFlight = false;
+            }
+          })();
+        }, LIVE_GLORY_SYNC_INTERVAL_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+        liveGloryAutoSyncTimers.set(cardKey, timer);
+      }
+
+      return { success: true, message: res.message, sent: true };
+    }
+  }
+
+  const g = res.snapshot;
+  const fallbackText = [
+    `📊 *LIVE GLORY MONITOR — #${cleanGroupId}*`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `🛡️ *Clan:* ${g?.clanName || 'N/A'}`,
+    `🔥 *Group Glory:* ${g?.currentGlory ?? 'N/A'}`,
+    `🎮 *Matches:* ${g?.gamesPlayed ?? 0} games`,
+    `📡 *Status:* ${(g?.groupStatus || 'unknown').toUpperCase()} (${g?.runningCount ?? 0}/${g?.containerCount ?? 0} bots)`,
+    `⏱️ *Uptime:* ${g?.uptime || 'Live'}`,
+  ].join('\n');
+  const sentMsg = await dispatcher.sendMessage(targetJid, fallbackText).catch(() => false);
+  return { success: true, message: res.message, sent: sentMsg };
 }
 
 export function upsertProductMapping(
@@ -2567,6 +2958,18 @@ export async function executeAutoOrderDelivery(
         success: true,
         order,
         message: 'Payment verified. Product is set to Manual delivery.',
+      };
+    }
+
+    if (!isMasterGloryAdminTenant(safeTenant)) {
+      order.status = 'DELIVERY_FAILED';
+      order.statusReason = 'FFGlory API delivery is restricted exclusively to Master Admin (sawrikasuraj759@gmail.com).';
+      order.updatedAt = new Date().toISOString();
+      saveAutoOrderState(state);
+      return {
+        success: false,
+        order,
+        message: order.statusReason,
       };
     }
 
@@ -3520,6 +3923,12 @@ export async function refreshFFGloryBalance(tenantId: string): Promise<{
   account?: FFGloryAccountInfo;
   error?: string;
 }> {
+  if (!isMasterGloryAdminTenant(tenantId)) {
+    return {
+      success: false,
+      error: 'FFGlory API connection is strictly restricted to Master Admin (sawrikasuraj759@gmail.com).',
+    };
+  }
   const state = getAutoOrderState(tenantId);
   const { creds } = resolveFFGloryCredentials(tenantId);
 
@@ -3566,6 +3975,9 @@ export async function ensureFreshFFGloryData(
   tenantId: string,
   options: { force?: boolean; balanceTtlMs?: number; pricingTtlMs?: number } = {}
 ): Promise<void> {
+  if (!isMasterGloryAdminTenant(tenantId)) {
+    return;
+  }
   const { force = false, balanceTtlMs = 15000, pricingTtlMs = 300000 } = options;
   const state = getAutoOrderState(tenantId);
   const { creds } = resolveFFGloryCredentials(tenantId);

@@ -66,6 +66,15 @@ export interface FFGloryGroupItem {
   running_count?: number;
   created_at?: string;
   uptime?: string;
+  last_match_at?: string;
+  games_played?: number;
+  extended?: boolean;
+  extend_count?: number;
+  can_extend?: boolean;
+  can_replace?: boolean;
+  max_extends?: number;
+  max_replaces?: number;
+  extend_price?: number;
 }
 
 export interface FFGloryCreateCouponResponse {
@@ -754,6 +763,9 @@ export const ffgloryClient = {
     creds: FFGloryCredentials,
     groupId: string
   ): Promise<{
+    groupId: string;
+    clanId?: string;
+    region?: string;
     currentGlory?: number | string;
     clanName?: string;
     clanLevel?: number | string;
@@ -761,9 +773,15 @@ export const ffgloryClient = {
     groupStatus: string;
     runningCount?: number;
     containerCount?: number;
+    runningGroups?: number;
+    totalGroups?: number;
     uptime?: string;
+    gamesPlayed?: number;
+    lastMatchAt?: string;
+    createdAt?: string;
     rawGlory?: any;
     rawClanInfo?: any;
+    matchedGroup?: FFGloryGroupItem;
     errors: string[];
   }> {
     const cleanGroupId = String(groupId || '').trim();
@@ -790,6 +808,9 @@ export const ffgloryClient = {
     }
 
     const matchedGroup = groupsList.find((g) => String(g.group_id) === cleanGroupId);
+    const runningGroupsCount = groupsList.filter(
+      (g) => String(g?.status || '').toLowerCase() === 'running'
+    ).length;
 
     // Extract real values defensively across possible FFGlory response shapes without inventing fake values
     const gloryObj = rawGlory?.data || rawGlory?.result || rawGlory;
@@ -841,7 +862,16 @@ export const ffgloryClient = {
       clanObj?.current_members ??
       undefined;
 
+    const resolvedClanId =
+      matchedGroup?.clan_id ??
+      rawClanInfo?.clan_id ??
+      clanObj?.clan_id ??
+      (Array.isArray(rawGlory?.details) ? rawGlory.details[0]?.clan_id : undefined);
+
     return {
+      groupId: cleanGroupId,
+      clanId: resolvedClanId !== undefined ? String(resolvedClanId) : undefined,
+      region: matchedGroup?.region || clanObj?.region || rawClanInfo?.leaderboard?.region,
       currentGlory,
       clanName: typeof clanName === 'string' && clanName.trim() ? clanName.trim() : undefined,
       clanLevel,
@@ -849,9 +879,15 @@ export const ffgloryClient = {
       groupStatus: matchedGroup?.status || (rawGlory?.success || rawClanInfo?.success ? 'running' : 'unknown'),
       runningCount: matchedGroup?.running_count ?? (Array.isArray(rawGlory?.details) ? rawGlory.details.length : undefined),
       containerCount: matchedGroup?.container_count ?? (Array.isArray(rawGlory?.details) ? rawGlory.details.length : undefined),
+      runningGroups: groupsList.length > 0 ? runningGroupsCount : undefined,
+      totalGroups: groupsList.length > 0 ? groupsList.length : undefined,
       uptime: matchedGroup?.uptime,
+      gamesPlayed: typeof matchedGroup?.games_played === 'number' ? matchedGroup.games_played : undefined,
+      lastMatchAt: matchedGroup?.last_match_at,
+      createdAt: matchedGroup?.created_at,
       rawGlory,
       rawClanInfo,
+      matchedGroup,
       errors,
     };
   },

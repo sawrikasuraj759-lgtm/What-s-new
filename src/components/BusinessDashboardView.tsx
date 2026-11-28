@@ -71,7 +71,16 @@ export const BusinessDashboardView: React.FC = () => {
 
   const businessBotUserId = `${effectiveUserId || 'primary'}__business`;
   const hasBusinessAccess = isAdmin || user.plan === 'business';
+  const isMasterGloryAdmin = Boolean(
+    user?.email && user.email.trim().toLowerCase() === 'sawrikasuraj759@gmail.com'
+  );
   const daysRemaining = subscriptionSummary?.daysRemaining ?? 0;
+
+  useEffect(() => {
+    if (!isMasterGloryAdmin && navSection === 'auto-orders') {
+      setNavSection('overview');
+    }
+  }, [isMasterGloryAdmin, navSection]);
 
   const loadExecutiveMetrics = useCallback(async () => {
     if (!hasBusinessAccess) return;
@@ -84,7 +93,9 @@ export const BusinessDashboardView: React.FC = () => {
       const [storeRes, payRes, autoRes, statusRes] = await Promise.all([
         fetch('/api/business-store', { headers }).catch(() => null),
         fetch('/api/business/pay/status', { headers }).catch(() => null),
-        fetch('/api/auto-orders/dashboard', { headers }).catch(() => null),
+        isMasterGloryAdmin
+          ? fetch('/api/auto-orders/dashboard', { headers }).catch(() => null)
+          : Promise.resolve(null),
         fetch('/api/bot/status', { headers }).catch(() => null),
       ]);
 
@@ -107,7 +118,7 @@ export const BusinessDashboardView: React.FC = () => {
       }
 
       let pendingAutoOrders = 0;
-      if (autoRes && autoRes.ok) {
+      if (isMasterGloryAdmin && autoRes && autoRes.ok) {
         const d = await autoRes.json();
         const orders = Array.isArray(d?.data?.orders) ? d.data.orders : [];
         pendingAutoOrders = orders.filter(
@@ -134,7 +145,7 @@ export const BusinessDashboardView: React.FC = () => {
     } finally {
       setLoadingMetrics(false);
     }
-  }, [hasBusinessAccess, businessBotUserId]);
+  }, [hasBusinessAccess, businessBotUserId, isMasterGloryAdmin]);
 
   useEffect(() => {
     void loadExecutiveMetrics();
@@ -203,7 +214,9 @@ export const BusinessDashboardView: React.FC = () => {
   const navItems: { id: BusinessNavSection; label: string; icon: React.ElementType }[] = [
     { id: 'overview', label: 'Executive Overview', icon: LayoutDashboard },
     { id: 'store', label: 'Business Bot Store', icon: Store },
-    { id: 'auto-orders', label: 'Glory Auto-Orders', icon: Zap },
+    ...(isMasterGloryAdmin
+      ? [{ id: 'auto-orders' as BusinessNavSection, label: 'Glory Auto-Orders', icon: Zap }]
+      : []),
     { id: 'pay', label: 'YASHI Pay APK', icon: Smartphone },
     { id: 'connect', label: 'Business WhatsApp', icon: LinkIcon },
     { id: 'subscription', label: 'Billing & Renewal', icon: CreditCard },
@@ -410,8 +423,8 @@ export const BusinessDashboardView: React.FC = () => {
                 </div>
               )}
 
-              {/* 4 Luxury Black & Gold KPI Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* Luxury Black & Gold KPI Cards */}
+              <div className={`grid grid-cols-1 sm:grid-cols-2 ${isMasterGloryAdmin ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
                 <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#0B0B10] p-5 space-y-2">
                   <div className="text-xs text-slate-400 flex items-center justify-between">
                     <span>Business Revenue</span>
@@ -436,16 +449,18 @@ export const BusinessDashboardView: React.FC = () => {
                   <div className="text-[11px] text-slate-400">YASHI HALLS Pay v2.0.0</div>
                 </div>
 
-                <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#0B0B10] p-5 space-y-2">
-                  <div className="text-xs text-slate-400 flex items-center justify-between">
-                    <span>Pending Auto-Orders</span>
-                    <Zap className="w-4 h-4 text-[#D4AF37]" />
+                {isMasterGloryAdmin && (
+                  <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#0B0B10] p-5 space-y-2">
+                    <div className="text-xs text-slate-400 flex items-center justify-between">
+                      <span>Pending Auto-Orders</span>
+                      <Zap className="w-4 h-4 text-[#D4AF37]" />
+                    </div>
+                    <div className="text-2xl font-bold font-mono tabular-nums text-white">
+                      {metrics.pendingAutoOrders}
+                    </div>
+                    <div className="text-[11px] text-slate-400">FFGlory Queue</div>
                   </div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-white">
-                    {metrics.pendingAutoOrders}
-                  </div>
-                  <div className="text-[11px] text-slate-400">FFGlory Queue</div>
-                </div>
+                )}
 
                 <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#0B0B10] p-5 space-y-2">
                   <div className="text-xs text-slate-400 flex items-center justify-between">
@@ -504,19 +519,21 @@ export const BusinessDashboardView: React.FC = () => {
                       </p>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setNavSection('auto-orders')}
-                      className="p-4 rounded-xl border border-[#D4AF37]/25 bg-[#121117] hover:border-[#D4AF37] text-left space-y-1 transition-colors cursor-pointer"
-                    >
-                      <div className="text-xs font-bold text-[#F6E3B4] flex items-center gap-2">
-                        <Zap className="w-4 h-4 text-[#D4AF37]" />
-                        <span>Glory Bot Auto-Orders</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Automated FFGlory fulfillment &amp; Pay bank matching
-                      </p>
-                    </button>
+                    {isMasterGloryAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setNavSection('auto-orders')}
+                        className="p-4 rounded-xl border border-[#D4AF37]/25 bg-[#121117] hover:border-[#D4AF37] text-left space-y-1 transition-colors cursor-pointer"
+                      >
+                        <div className="text-xs font-bold text-[#F6E3B4] flex items-center gap-2">
+                          <Zap className="w-4 h-4 text-[#D4AF37]" />
+                          <span>Glory Bot Auto-Orders</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Automated FFGlory fulfillment &amp; Pay bank matching
+                        </p>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -595,7 +612,9 @@ export const BusinessDashboardView: React.FC = () => {
           )}
 
           {navSection === 'store' && <BusinessBotView embedded initialSection="store" />}
-          {navSection === 'auto-orders' && <BusinessBotView embedded initialSection="auto-orders" />}
+          {navSection === 'auto-orders' && isMasterGloryAdmin && (
+            <BusinessBotView embedded initialSection="auto-orders" />
+          )}
           {navSection === 'pay' && <BusinessBotView embedded initialSection="pay" />}
           {navSection === 'connect' && <BusinessBotView embedded initialSection="connect" />}
           {navSection === 'subscription' && <SubscriptionPurchaseView luxuryTheme />}

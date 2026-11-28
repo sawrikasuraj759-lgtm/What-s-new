@@ -1,5 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import {
+  isMasterGloryAdminTenant,
+  MASTER_GLORY_BUSINESS_TENANT,
+} from './autoOrderService';
 
 export type BusinessPlatform = 'android' | 'ios' | 'pc' | 'android_ios' | 'glory_bot';
 
@@ -7,6 +11,7 @@ export interface BusinessPricePackage {
   id: string;
   days: string;
   price: string;
+  inStock?: boolean;
 }
 
 export interface BusinessProduct {
@@ -22,6 +27,8 @@ export interface BusinessProduct {
   logoUrl: string;
   inStock: boolean;
   verified: boolean;
+  source?: string;
+  externalProductId?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -38,12 +45,13 @@ export interface BusinessStoreData {
   updatedAt: string;
 }
 
-const DEFAULT_CATEGORIES = [
+export const DEFAULT_CATEGORIES = [
   'ANDROID+ IOS WEBMODE',
   'FF APK MOD NON ROOT',
   'FF MOBILE ROOT',
   'FF PROXY',
   'IOS HACK',
+  'PC PANELS',
   'OTHER',
 ];
 
@@ -267,20 +275,28 @@ export function sanitizeBusinessPackages(rawPackages: any): BusinessPricePackage
     const days = String(item.days ?? '').trim();
     const price = String(item.price ?? '').trim();
     if (!days && !price) continue;
-    result.push({
+    const pkg: BusinessPricePackage = {
       id:
         typeof item.id === 'string' && item.id.trim()
           ? item.id.trim()
           : `pkg-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
       days: days || '1 Day',
       price: price || '$0.00',
-    });
+    };
+    if (item.inStock === false) {
+      pkg.inStock = false;
+    } else if (item.inStock === true) {
+      pkg.inStock = true;
+    }
+    result.push(pkg);
   }
   return result;
 }
 
 export function deriveDisplayPrice(fallbackPrice: string, packages?: BusinessPricePackage[]): string {
-  const cleanPackages = Array.isArray(packages) ? packages.filter((p) => p.price && p.price.trim()) : [];
+  const allPackages = Array.isArray(packages) ? packages.filter((p) => p.price && p.price.trim()) : [];
+  const inStockPackages = allPackages.filter((p) => p.inStock !== false);
+  const cleanPackages = inStockPackages.length > 0 ? inStockPackages : allPackages;
   if (cleanPackages.length === 0) {
     return (fallbackPrice || '').trim() || '$0.00';
   }
@@ -322,7 +338,7 @@ export function sanitizePanelCommandSlug(rawCommand: string | undefined, fallbac
   return `key${slug || Math.random().toString(36).slice(2, 6)}`;
 }
 
-function normalizeProductsWithCommands(products: BusinessProduct[]): BusinessProduct[] {
+export function normalizeProductsWithCommands(products: BusinessProduct[]): BusinessProduct[] {
   const used = new Set<string>();
   return products.map((p) => {
     const packages = sanitizeBusinessPackages(p?.packages);
@@ -374,6 +390,26 @@ export function getBusinessStore(userId: string): BusinessStoreData {
     }
   }
 
+  let initialCategories = [...DEFAULT_CATEGORIES];
+  let initialProducts = normalizeProductsWithCommands(createDefaultProducts());
+  if (isMasterGloryAdminTenant(userId)) {
+    const masterTemplatePath = getStoreFilePath(MASTER_GLORY_BUSINESS_TENANT);
+    if (filePath !== masterTemplatePath && fs.existsSync(masterTemplatePath)) {
+      try {
+        const tplRaw = fs.readFileSync(masterTemplatePath, 'utf-8');
+        const tplParsed = JSON.parse(tplRaw);
+        if (Array.isArray(tplParsed?.products) && tplParsed.products.length > 0) {
+          initialProducts = normalizeProductsWithCommands(tplParsed.products);
+        }
+        if (Array.isArray(tplParsed?.categories) && tplParsed.categories.length > 0) {
+          initialCategories = Array.from(new Set([...DEFAULT_CATEGORIES, ...tplParsed.categories]));
+        }
+      } catch {
+        // keep fallback defaults
+      }
+    }
+  }
+
   const initial: BusinessStoreData = {
     storeName: 'YASHI BUSINESS STORE',
     mainLogoUrl: '',
@@ -383,8 +419,8 @@ export function getBusinessStore(userId: string): BusinessStoreData {
     gloryButtonText: '🔥 Free Fire Glory Bot',
     orderInstructions:
       'මිලදී ගැනීම සඳහා අපගේ Owner සම්බන්ධ කරගන්න හෝ Payment Slip එක මෙහි එවන්න.',
-    categories: [...DEFAULT_CATEGORIES],
-    products: createDefaultProducts(),
+    categories: initialCategories,
+    products: initialProducts,
     updatedAt: new Date().toISOString(),
   };
 

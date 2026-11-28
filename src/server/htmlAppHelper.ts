@@ -5100,7 +5100,7 @@ export interface BusinessCatalogHtmlItem {
   category: string;
   platform: 'android' | 'ios' | 'pc' | 'android_ios' | 'glory_bot' | string;
   price: string;
-  packages?: Array<{ id: string; days: string; price: string }>;
+  packages?: Array<{ id: string; days: string; price: string; inStock?: boolean }>;
   subtitle?: string;
   imageDataUri?: string;
   inStock: boolean;
@@ -5108,20 +5108,47 @@ export interface BusinessCatalogHtmlItem {
   command: string;
 }
 
+function formatCompactDayChipLabel(rawDays: string): string {
+  const s = String(rawDays || '').trim();
+  if (!s) return '1D';
+  const hrMatch = s.match(/^(\d+)\s*hours?\b/i) || s.match(/^(\d+)\s*houre?\b/i);
+  if (hrMatch) {
+    const hrs = Number(hrMatch[1]);
+    if (hrs >= 24 && hrs % 24 === 0) return `${hrs / 24}D`;
+    return `${hrs}H`;
+  }
+  const dayMatch = s.match(/^(\d+)\s*days?\b/i);
+  if (dayMatch) return `${dayMatch[1]}D`;
+  const yearMatch = s.match(/^(\d+)\s*(?:year|yers?)\b/i);
+  if (yearMatch) return `${yearMatch[1]}Y`;
+  const monthMatch = s.match(/^(\d+)\s*months?\b/i);
+  if (monthMatch) return monthMatch[1] === '0' ? 'No War.' : `${monthMatch[1]}M`;
+  return s.length > 10 ? s.slice(0, 10) : s;
+}
+
 export function calculateBusinessCatalogHtmlHeight(
   categories: string[] = [],
-  products: Array<{ category: string }> = []
+  products: Array<{ category: string; packages?: Array<any>; imageDataUri?: string }> = []
 ): number {
   const orderedCats = Array.from(
     new Set([...(categories || []), ...(products || []).map((p) => p.category)])
   ).filter((cat) => (products || []).some((p) => p.category === cat));
-  const totalRows = orderedCats.reduce((sum, cat) => {
-    const count = (products || []).filter((p) => p.category === cat).length;
-    return sum + Math.ceil(count / 2);
-  }, 0);
-  // Header + filter bar + per-category header + generous per-row card height + footer
-  const calc = 230 + orderedCats.length * 50 + totalRows * 295 + 160;
-  return Math.max(1600, calc);
+
+  let totalHeight = 250; // Header + search + filter bar + footer
+  for (const cat of orderedCats) {
+    const catProducts = (products || []).filter((p) => p.category === cat);
+    totalHeight += 42; // Category header
+    for (let i = 0; i < catProducts.length; i += 2) {
+      const pair = catProducts.slice(i, i + 2);
+      const maxPkgs = Math.max(...pair.map((p) => (Array.isArray(p.packages) ? p.packages.length : 1)), 1);
+      const hasImg = pair.some((p) => Boolean(p.imageDataUri));
+      const pkgRows = Math.ceil(Math.min(maxPkgs, 10) / 2);
+      const rowH = (hasImg ? 186 : 148) + pkgRows * 24;
+      totalHeight += rowH + 10;
+    }
+    totalHeight += 12;
+  }
+  return Math.max(1200, Math.min(6400, totalHeight));
 }
 
 export function generateBusinessCatalogHtmlApp(options: {
@@ -5147,10 +5174,10 @@ export function generateBusinessCatalogHtmlApp(options: {
   const hasPlatform = (plat: string) => products.some((p) => p.platform === plat);
   const filterTabs = [
     { id: 'all', label: `🌟 ALL (${products.length})` },
+    ...(hasPlatform('android_ios') ? [{ id: 'android_ios', label: '📱 AND+iOS' }] : []),
     ...(hasPlatform('android') ? [{ id: 'android', label: '🤖 ANDROID' }] : []),
     ...(hasPlatform('ios') ? [{ id: 'ios', label: '🍎 iOS' }] : []),
     ...(hasPlatform('pc') ? [{ id: 'pc', label: '💻 PC' }] : []),
-    ...(hasPlatform('android_ios') ? [{ id: 'android_ios', label: '📱 AND+iOS' }] : []),
     ...(hasPlatform('glory_bot') ? [{ id: 'glory_bot', label: '🔥 GLORY' }] : []),
   ];
 
@@ -5176,20 +5203,31 @@ export function generateBusinessCatalogHtmlApp(options: {
               : `${prefix}${p.command}`
             : `${prefix}${p.id}`;
           const cmdAttr = escapeHtml(cmdRaw);
-          const pkgCount = Array.isArray(p.packages) ? p.packages.length : 0;
-          const priceLine =
-            pkgCount > 0
-              ? `From ${escapeHtml(p.price)} • ${pkgCount} Plan${pkgCount > 1 ? 's' : ''}`
-              : `${escapeHtml(p.price)}`;
+          const pkgList = Array.isArray(p.packages) ? p.packages : [];
+
           const stockHtml = p.inStock
-            ? `<span class="stock-on">● IN STOCK</span>`
+            ? `<span class="stock-on">● STOCK</span>`
             : `<span class="stock-off">● OUT</span>`;
+
           const thumbHtml = p.imageDataUri
             ? `<div class="card-img-wrap"><img class="card-img" src="${escapeHtml(p.imageDataUri)}" alt="${escapeHtml(p.name)}" /></div>`
-            : `<div class="card-img-wrap card-img-empty"><div class="card-img-ph">🛡️</div></div>`;
+            : '';
+
+          const pkgChipsHtml =
+            pkgList.length > 0
+              ? `<div class="pkg-grid">${pkgList
+                  .map((pk) => {
+                    const shortDay = escapeHtml(formatCompactDayChipLabel(pk.days));
+                    const fullDay = escapeHtml(pk.days);
+                    const pkgPrice = escapeHtml(pk.price);
+                    const oosClass = pk.inStock === false ? ' oos' : '';
+                    return `<button type="button" class="pkg-chip${oosClass}" data-cmd="${cmdAttr}" data-day="${fullDay}" data-price="${pkgPrice}" onclick="event.stopPropagation(); copyPkgCmd(this);"><span class="pkg-d">${shortDay}</span><span class="pkg-p">${pkgPrice}</span></button>`;
+                  })
+                  .join('')}</div>`
+              : `<div class="panel-price">🏷️ ${escapeHtml(p.price)}</div>`;
 
           return `
-        <div class="panel-card${p.inStock ? '' : ' is-oos'}" data-platform="${escapeHtml(p.platform)}" data-cmd="${cmdAttr}" onclick="copyPanelCmd(this)">
+        <div class="panel-card${p.inStock ? '' : ' is-oos'}" data-platform="${escapeHtml(p.platform)}" data-name="${escapeHtml(p.name.toLowerCase())}" data-cmd="${cmdAttr}" onclick="copyPanelCmd(this)">
           <div class="card-body-top">
             <div class="card-top">
               <span class="plat-pill" style="color:${pInfo.color};background:${pInfo.bg};border:1px solid ${pInfo.color}44;">${pInfo.label}</span>
@@ -5197,10 +5235,10 @@ export function generateBusinessCatalogHtmlApp(options: {
             </div>
             ${thumbHtml}
             <div class="panel-name">${p.verified ? '✓ ' : ''}${escapeHtml(p.name)}</div>
-            <div class="panel-sub">${p.subtitle ? escapeHtml(p.subtitle) : 'Verified Official Panel'}</div>
+            <div class="panel-sub">${p.subtitle ? escapeHtml(p.subtitle) : `From ${escapeHtml(p.price)}`}</div>
           </div>
           <div class="card-body-bottom">
-            <div class="panel-price">🏷️ ${priceLine}</div>
+            ${pkgChipsHtml}
             <div class="cmd-badge">📋 ${cmdAttr}</div>
           </div>
         </div>`;
@@ -5211,7 +5249,7 @@ export function generateBusinessCatalogHtmlApp(options: {
       <div class="cat-block" data-cat="${escapeHtml(cat)}">
         <div class="cat-header">
           <span class="cat-line"></span>
-          <span class="cat-name">${escapeHtml(cat)}</span>
+          <span class="cat-name">${escapeHtml(cat)} (${catProducts.length})</span>
           <span class="cat-line"></span>
         </div>
         <div class="cards-grid">${cardsHtml}</div>
@@ -5251,32 +5289,50 @@ export function generateBusinessCatalogHtmlApp(options: {
   }
   .biz-header {
     text-align: center;
-    padding: 8px 6px 10px 6px;
+    padding: 6px 6px 8px 6px;
     border-bottom: 1px solid rgba(168, 85, 247, 0.28);
-    margin-bottom: 10px;
+    margin-bottom: 9px;
   }
   .biz-title {
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 900;
     letter-spacing: 0.7px;
     color: #f5d0fe;
     text-shadow: 0 0 12px rgba(217, 70, 239, 0.65);
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   .biz-sub {
-    font-size: 11px;
+    font-size: 10.5px;
     color: #67e8f9;
     font-weight: 600;
     line-height: 1.35;
   }
+  .search-wrap {
+    margin-bottom: 8px;
+  }
+  .search-input {
+    box-sizing: border-box;
+    width: 100%;
+    background: rgba(15, 11, 32, 0.96);
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    border-radius: 9px;
+    padding: 7px 10px;
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 600;
+    outline: none;
+  }
+  .search-input::placeholder {
+    color: #64748b;
+  }
   .filter-bar {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
     justify-content: center;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
     background: rgba(11, 7, 24, 0.95);
-    padding: 7px 5px;
+    padding: 6px 5px;
     border-radius: 10px;
     border: 1px solid rgba(139, 92, 246, 0.35);
   }
@@ -5285,8 +5341,8 @@ export function generateBusinessCatalogHtmlApp(options: {
     border: 1px solid #4c1d95;
     color: #cbd5e1;
     border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 10.5px;
+    padding: 4px 8px;
+    font-size: 10px;
     font-weight: 800;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -5298,13 +5354,13 @@ export function generateBusinessCatalogHtmlApp(options: {
     box-shadow: 0 0 10px rgba(217, 70, 239, 0.55);
   }
   .cat-block {
-    margin-bottom: 16px;
+    margin-bottom: 14px;
   }
   .cat-header {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 6px 0 10px 0;
+    margin: 4px 0 8px 0;
   }
   .cat-line {
     flex: 1;
@@ -5312,9 +5368,9 @@ export function generateBusinessCatalogHtmlApp(options: {
     background: linear-gradient(90deg, transparent, rgba(217, 70, 239, 0.65), transparent);
   }
   .cat-name {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 900;
-    letter-spacing: 1px;
+    letter-spacing: 0.8px;
     color: #f0abfc;
     text-transform: uppercase;
     white-space: nowrap;
@@ -5322,25 +5378,25 @@ export function generateBusinessCatalogHtmlApp(options: {
   .cards-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
   .panel-card {
     box-sizing: border-box;
     background: linear-gradient(180deg, #1a1333 0%, #130e26 100%);
     border: 1px solid #432b78;
-    border-radius: 13px;
-    padding: 9px;
+    border-radius: 12px;
+    padding: 8px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 5px 12px rgba(0, 0, 0, 0.35);
     transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
     -webkit-tap-highlight-color: transparent;
     overflow: hidden;
   }
   .panel-card.is-oos {
-    opacity: 0.72;
+    opacity: 0.68;
     border-color: rgba(244, 63, 94, 0.5);
   }
   .panel-card:active {
@@ -5357,37 +5413,37 @@ export function generateBusinessCatalogHtmlApp(options: {
     align-items: center;
     justify-content: space-between;
     gap: 4px;
-    margin-bottom: 7px;
+    margin-bottom: 5px;
   }
   .plat-pill {
-    font-size: 8.5px;
+    font-size: 8px;
     font-weight: 800;
-    padding: 2px 6px;
-    border-radius: 6px;
+    padding: 2px 5px;
+    border-radius: 5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .stock-on {
-    font-size: 8.5px;
+    font-size: 8px;
     font-weight: 800;
     color: #34d399;
     white-space: nowrap;
   }
   .stock-off {
-    font-size: 8.5px;
+    font-size: 8px;
     font-weight: 800;
     color: #fb7185;
     white-space: nowrap;
   }
   .card-img-wrap {
     width: 100%;
-    height: 104px;
-    border-radius: 9px;
+    height: 68px;
+    border-radius: 8px;
     overflow: hidden;
     background: #0d081d;
     border: 1px solid rgba(168, 85, 247, 0.32);
-    margin-bottom: 8px;
+    margin-bottom: 6px;
   }
   .card-img {
     width: 100%;
@@ -5395,31 +5451,21 @@ export function generateBusinessCatalogHtmlApp(options: {
     object-fit: cover;
     display: block;
   }
-  .card-img-empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: linear-gradient(135deg, #1b1138 0%, #100b22 100%);
-  }
-  .card-img-ph {
-    font-size: 28px;
-    opacity: 0.55;
-  }
   .panel-name {
-    font-size: 12.5px;
+    font-size: 11.5px;
     font-weight: 900;
     color: #ffffff;
-    line-height: 1.28;
-    margin-bottom: 3px;
+    line-height: 1.24;
+    margin-bottom: 2px;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
   .panel-sub {
-    font-size: 9.5px;
+    font-size: 9px;
     color: #94a3b8;
-    margin-bottom: 7px;
+    margin-bottom: 6px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5429,11 +5475,56 @@ export function generateBusinessCatalogHtmlApp(options: {
     flex-direction: column;
     margin-top: auto;
   }
+  .pkg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    margin-bottom: 6px;
+  }
+  .pkg-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    border-radius: 6px;
+    padding: 3px 5px;
+    cursor: pointer;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .pkg-chip:active {
+    background: rgba(34, 211, 238, 0.22);
+    border-color: #22d3ee;
+  }
+  .pkg-chip.oos {
+    border-color: rgba(244, 63, 94, 0.35);
+    opacity: 0.48;
+    text-decoration: line-through;
+  }
+  .pkg-d {
+    font-size: 8.5px;
+    font-weight: 800;
+    color: #e2e8f0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pkg-p {
+    font-size: 8.5px;
+    font-weight: 900;
+    color: #34d399;
+    white-space: nowrap;
+  }
+  .pkg-chip.oos .pkg-p {
+    color: #fb7185;
+  }
   .panel-price {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 800;
     color: #34d399;
-    margin-bottom: 7px;
+    margin-bottom: 6px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     white-space: nowrap;
     overflow: hidden;
@@ -5445,24 +5536,24 @@ export function generateBusinessCatalogHtmlApp(options: {
     background: linear-gradient(90deg, rgba(6, 182, 212, 0.16), rgba(168, 85, 247, 0.2));
     border: 1px solid #22d3ee;
     color: #a5f3fc;
-    border-radius: 8px;
-    padding: 6px 6px;
-    font-size: 11px;
+    border-radius: 7px;
+    padding: 5px 5px;
+    font-size: 10px;
     font-weight: 900;
     letter-spacing: 0.3px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    box-shadow: 0 0 10px rgba(6, 182, 212, 0.22);
+    box-shadow: 0 0 8px rgba(6, 182, 212, 0.2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .tip-box {
-    margin-top: 12px;
-    padding: 9px 10px;
+    margin-top: 10px;
+    padding: 8px 10px;
     border-radius: 10px;
     background: rgba(6, 182, 212, 0.12);
     border: 1px solid rgba(34, 211, 238, 0.38);
-    font-size: 10.5px;
+    font-size: 10px;
     color: #cffafe;
     text-align: center;
     line-height: 1.4;
@@ -5472,7 +5563,7 @@ export function generateBusinessCatalogHtmlApp(options: {
     font-size: 9px;
     letter-spacing: 1.2px;
     color: #a855f7;
-    margin-top: 10px;
+    margin-top: 8px;
     font-weight: 800;
   }
   #bizToast {
@@ -5501,7 +5592,11 @@ export function generateBusinessCatalogHtmlApp(options: {
 
   <div class="biz-header">
     <div class="biz-title">🛍️ ${escapeHtml(storeName)}</div>
-    <div class="biz-sub">කැමති Panel එක ටච් කර Command එක Copy කරගෙන Chat එකේ Send කරන්න 👇</div>
+    <div class="biz-sub">කැමති Panel එක හෝ දින ගණන (Days) ටච් කර Command එක Copy කර Chat එකේ Send කරන්න 👇</div>
+  </div>
+
+  <div class="search-wrap">
+    <input type="text" id="panelSearch" class="search-input" placeholder="🔍 Search panel (e.g. Drip, Phanthom, Migul, Proxy, Root)..." oninput="applyCatalogFilters()" />
   </div>
 
   <div class="filter-bar">
@@ -5513,13 +5608,15 @@ export function generateBusinessCatalogHtmlApp(options: {
   </div>
 
   <div class="tip-box">
-    💡 Command එක Copy කර Chat එකේ Send කළ විට එම Panel එකේ <b>Days සහ Price</b> වෙනම පෙන්වයි!
+    💡 කැමති Panel Command එක (උදා: <b>.drip</b>) Chat එකේ Send කර එම Panel එකේ <b>Days &amp; Price Order</b> කරන්න!
   </div>
   <div class="biz-footer">${escapeHtml(storeName)} • OFFICIAL PANEL CATALOG</div>
 </div>
 
 <script>
   var bizToastTimer = null;
+  var activePlatFilter = 'all';
+
   function showBizToast(text) {
     var t = document.getElementById('bizToast');
     if (!t) return;
@@ -5532,6 +5629,18 @@ export function generateBusinessCatalogHtmlApp(options: {
     bizToastTimer = setTimeout(function() { t.style.display = 'none'; }, 1800);
   }
 
+  function writeClipboardWithMsg(cmd, toastMsg) {
+    if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(cmd).then(function() {
+        showBizToast(toastMsg);
+      }).catch(function() {
+        bizFallbackCopy(cmd, toastMsg);
+      });
+    } else {
+      bizFallbackCopy(cmd, toastMsg);
+    }
+  }
+
   function copyPanelCmd(el) {
     if (!el) return;
     var cmd = el.getAttribute('data-cmd') || '';
@@ -5542,19 +5651,19 @@ export function generateBusinessCatalogHtmlApp(options: {
       el.style.borderColor = '';
       el.style.background = '';
     }, 350);
-
-    if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(cmd).then(function() {
-        showBizToast('Copied: ' + cmd + ' — Send in chat!');
-      }).catch(function() {
-        bizFallbackCopy(cmd);
-      });
-    } else {
-      bizFallbackCopy(cmd);
-    }
+    writeClipboardWithMsg(cmd, 'Copied: ' + cmd + ' — Send in chat!');
   }
 
-  function bizFallbackCopy(cmd) {
+  function copyPkgCmd(btn) {
+    if (!btn) return;
+    var cmd = btn.getAttribute('data-cmd') || '';
+    var day = btn.getAttribute('data-day') || '';
+    var price = btn.getAttribute('data-price') || '';
+    if (!cmd) return;
+    writeClipboardWithMsg(cmd, 'Copied ' + cmd + ' (' + day + ' • ' + price + ')');
+  }
+
+  function bizFallbackCopy(cmd, toastMsg) {
     try {
       var sink = document.getElementById('bizClipSink');
       if (sink) {
@@ -5562,7 +5671,7 @@ export function generateBusinessCatalogHtmlApp(options: {
         sink.select();
         sink.setSelectionRange(0, 99999);
         var ok = document.execCommand('copy');
-        showBizToast(ok ? ('Copied: ' + cmd + ' — Send in chat!') : ('Send: ' + cmd));
+        showBizToast(ok ? toastMsg : ('Send: ' + cmd));
       } else {
         showBizToast('Send: ' + cmd);
       }
@@ -5572,19 +5681,30 @@ export function generateBusinessCatalogHtmlApp(options: {
   }
 
   function filterPlatform(plat, btn) {
+    activePlatFilter = plat || 'all';
     var tabs = document.querySelectorAll('.ftab');
     for (var i = 0; i < tabs.length; i++) {
       tabs[i].classList.remove('active');
     }
     if (btn) btn.classList.add('active');
+    applyCatalogFilters();
+  }
 
+  function applyCatalogFilters() {
+    var searchEl = document.getElementById('panelSearch');
+    var q = searchEl ? String(searchEl.value || '').toLowerCase().trim() : '';
     var cats = document.querySelectorAll('.cat-block');
     for (var c = 0; c < cats.length; c++) {
+      var catName = (cats[c].getAttribute('data-cat') || '').toLowerCase();
       var cards = cats[c].querySelectorAll('.panel-card');
       var visibleCount = 0;
       for (var j = 0; j < cards.length; j++) {
         var cardPlat = cards[j].getAttribute('data-platform') || '';
-        var show = (plat === 'all') || (cardPlat === plat);
+        var cardName = cards[j].getAttribute('data-name') || '';
+        var cardCmd = (cards[j].getAttribute('data-cmd') || '').toLowerCase();
+        var matchesPlat = (activePlatFilter === 'all') || (cardPlat === activePlatFilter);
+        var matchesSearch = !q || cardName.indexOf(q) !== -1 || cardCmd.indexOf(q) !== -1 || catName.indexOf(q) !== -1;
+        var show = matchesPlat && matchesSearch;
         cards[j].style.display = show ? 'flex' : 'none';
         if (show) visibleCount++;
       }
@@ -8348,6 +8468,8 @@ export interface ClanGroupMapCardOptions {
   groupStatus?: string;
   uptime?: string;
   lastUpdatedText?: string;
+  lastMatchText?: string;
+  bhGoalPercent?: number;
   refreshIntervalSec?: number;
   botAccounts?: ClanGroupBotAccountItem[];
   height?: number;
@@ -8367,15 +8489,11 @@ function formatWeekCountdown(endsAtIso?: string): { text: string; remainingMinut
 
 export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string {
   const clanName = escapeHtml(opts.clanName || `CLAN ${opts.clanId}`);
-  const clanSlogan = String(opts.clanSlogan || '').trim();
   const clanId = escapeHtml(opts.clanId || '—');
   const groupId = escapeHtml(opts.groupId || '—');
   const orderId = escapeHtml(opts.orderId || '—');
   const regCode = escapeHtml((opts.regionCode || 'SG').toUpperCase());
-  const regFlag = resolveRegionFlag(opts.regionCode || 'sg', opts.regionCode || 'sg');
   const levelStr = escapeHtml(String(opts.clanLevel ?? '—'));
-  const seasonStr = opts.season !== undefined && opts.season !== '' ? escapeHtml(String(opts.season)) : '';
-  const weekStr = opts.weekLabel !== undefined && opts.weekLabel !== '' ? escapeHtml(String(opts.weekLabel)) : '';
   const clanTotalFmt = Number(opts.clanTotalGlory || 0).toLocaleString('en-US');
   const weeklyNum = Number(opts.weeklyGlory || 0);
   const weeklyFmt = weeklyNum.toLocaleString('en-US');
@@ -8395,126 +8513,82 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
   const totalBots = Math.max(1, Number(opts.totalBots || 4));
   const uptimeStr = opts.uptime ? escapeHtml(opts.uptime) : isRunning ? 'Live' : 'Stopped';
   const updatedStr = escapeHtml(opts.lastUpdatedText || 'Just now');
+  const lastMatchStr = escapeHtml(opts.lastMatchText || (isRunning ? 'Active · syncing' : 'Paused'));
   const refreshSec = Math.max(5, Number(opts.refreshIntervalSec || 15));
   const countdown = formatWeekCountdown(opts.weekEndsAt);
-  const height = opts.height || 685;
+  const height = opts.height || 705;
 
-  const inTop = Boolean(opts.inTop100);
-  const rank = Number(opts.leaderboardRank || 0);
   const cutoff = Number(opts.cutoffWeeklyGlory || 0);
-  const cutoffPct =
-    cutoff > 0 ? Math.min(100, Math.max(4, Math.round((weeklyNum / cutoff) * 100))) : 12;
-  const remainingToTop100 = cutoff > weeklyNum ? cutoff - weeklyNum : 0;
+  const computedGoalPct =
+    typeof opts.bhGoalPercent === 'number' && Number.isFinite(opts.bhGoalPercent)
+      ? Math.max(2, Math.min(100, Math.round(opts.bhGoalPercent)))
+      : cutoff > 0
+        ? Math.max(2, Math.min(100, Math.round((weeklyNum / cutoff) * 100)))
+        : Math.max(2, Math.min(100, Math.round((groupGloryNum / 5000) * 100) || 2));
 
-  const metaParts = [
-    `ID: ${clanId}`,
-    regCode,
-    seasonStr ? `S${seasonStr}` : '',
-    weekStr ? `W${weekStr}` : '',
-    `${totalGroups} ${totalGroups === 1 ? 'GROUP' : 'GROUPS'}`,
-  ].filter(Boolean);
-
-  const leaderboardHtml =
-    inTop && rank > 0
-      ? `
-        <div class="lb-row dim">
-          <span>#${rank - 1}</span>
-          <span class="lb-bar"></span>
-        </div>
-        <div class="lb-row me">
-          <span class="lb-rank">#${rank}</span>
-          <span class="lb-name">${clanName}</span>
-          <span class="lb-tag">✓ Your clan</span>
-        </div>
-        <div class="lb-row dim">
-          <span>#${rank + 1}</span>
-          <span class="lb-bar"></span>
-        </div>`
-      : `
-        <div class="lb-row me" style="margin-bottom:5px;">
-          <span class="lb-rank" style="font-size:11px;">${inTop ? '🏆 TOP 100' : 'TARGET'}</span>
-          <span class="lb-name">${clanName}</span>
-          <span class="lb-tag">✓ Live</span>
-        </div>
-        <div class="lb-prog-track"><div class="lb-prog-fill" style="width:${cutoffPct}%;"></div></div>
-        <div class="lb-cutoff-row">
-          <span>Weekly: <strong>${weeklyFmt}</strong></span>
-          <span>Top 100: <strong>${cutoff > 0 ? cutoff.toLocaleString('en-US') : 'Live'}</strong></span>
-        </div>`;
-
-  // Active Bot Squad Live Telemetry rows (real per-bot FFGlory details or live syncing slots)
   const rawBots = Array.isArray(opts.botAccounts) ? opts.botAccounts : [];
-  const maxVisibleBots = 4;
-  const extraBotsCount = rawBots.length > maxVisibleBots ? rawBots.length - maxVisibleBots : 0;
-  let botRowsHtml = '';
-
-  if (rawBots.length > 0) {
-    botRowsHtml = rawBots
-      .slice(0, maxVisibleBots)
-      .map((bot, idx) => {
-        const displayName = escapeHtml(
-          bot.nickname ? String(bot.nickname) : bot.accountId ? `UID ${bot.accountId}` : `Bot Unit #${idx + 1}`
-        );
-        const subMetaParts = [
-          bot.accountId && bot.nickname ? `ID ${escapeHtml(String(bot.accountId))}` : '',
-          bot.level !== undefined && bot.level !== '' ? `LV.${escapeHtml(String(bot.level))}` : '',
-          bot.creditScore !== undefined && bot.creditScore !== '' ? `CS ${escapeHtml(String(bot.creditScore))}` : '',
-        ].filter(Boolean);
-        const subMeta = subMetaParts.length > 0 ? subMetaParts.join(' · ') : 'Active in clan';
-        const botGloryNum = Number(bot.glory || 0);
-        const botGloryFmt = botGloryNum.toLocaleString('en-US');
-        return `
-          <div class="bot-row">
-            <div class="bot-left">
-              <span class="bot-idx">#${idx + 1}</span>
-              <span class="bot-dot"></span>
-              <div class="bot-info">
-                <div class="bot-name">${displayName}</div>
-                <div class="bot-meta">${subMeta}</div>
-              </div>
-            </div>
-            <div class="bot-glory">+${botGloryFmt}</div>
-          </div>`;
-      })
-      .join('');
-    if (extraBotsCount > 0) {
-      botRowsHtml += `<div class="bot-more">+${extraBotsCount} additional active bots farming in this group</div>`;
-    }
-  } else {
-    const slotCount = Math.min(4, Math.max(1, totalBots));
-    botRowsHtml = Array.from({ length: slotCount }, (_, idx) => {
-      const slotActive = idx < runningBots;
-      return `
-        <div class="bot-row">
-          <div class="bot-left">
-            <span class="bot-idx">#${idx + 1}</span>
-            <span class="bot-dot ${slotActive ? '' : 'idle'}"></span>
-            <div class="bot-info">
-              <div class="bot-name">Glory Bot Slot #${idx + 1}</div>
-              <div class="bot-meta">${slotActive ? 'Syncing live bot telemetry from FFGlory...' : 'Standby slot'}</div>
-            </div>
-          </div>
-          <div class="bot-badge ${slotActive ? '' : 'idle'}">${slotActive ? 'SYNC' : 'WAIT'}</div>
-        </div>`;
-    }).join('');
-  }
+  const botRowsHtml =
+    rawBots.length > 0
+      ? rawBots
+          .slice(0, 6)
+          .map((bot, idx) => {
+            const displayName = escapeHtml(
+              bot.nickname ? String(bot.nickname) : bot.accountId ? `UID ${bot.accountId}` : `Bot #${idx + 1}`
+            );
+            const subMeta = [
+              bot.accountId ? `ID ${escapeHtml(String(bot.accountId))}` : '',
+              bot.level !== undefined && bot.level !== '' ? `LV.${escapeHtml(String(bot.level))}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return `
+              <div class="bot-row">
+                <div class="bot-left">
+                  <span class="bot-dot"></span>
+                  <div class="bot-info">
+                    <div class="bot-name">${displayName}</div>
+                    <div class="bot-meta">${subMeta || 'Active unit'}</div>
+                  </div>
+                </div>
+                <div class="bot-glory">+${Number(bot.glory || 0).toLocaleString('en-US')}</div>
+              </div>`;
+          })
+          .join('')
+      : `<div class="bot-empty">${runningBots}/${totalBots} accounts active · live match sync</div>`;
 
   return `
 <style>
   @keyframes liveDotPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(1.25); }
+    0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); }
+    50% { opacity: 0.8; transform: scale(1.18); box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
+  }
+  @keyframes bhGoalSweep {
+    0% { transform: translateX(-110%); opacity: 0.25; }
+    50% { opacity: 0.95; }
+    100% { transform: translateX(360%); opacity: 0.25; }
+  }
+  @keyframes bhFillGlow {
+    0%, 100% { box-shadow: 0 0 6px rgba(245, 158, 11, 0.45); filter: brightness(1); }
+    50% { box-shadow: 0 0 13px rgba(251, 191, 36, 0.85); filter: brightness(1.18); }
+  }
+  @keyframes cardBorderBreathe {
+    0%, 100% { border-color: rgba(255, 255, 255, 0.09); }
+    50% { border-color: rgba(212, 175, 55, 0.26); }
+  }
+  @keyframes focusFlash {
+    0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65); border-color: rgba(251, 191, 36, 0.85); }
+    100% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); border-color: rgba(255, 255, 255, 0.09); }
   }
   * { box-sizing: border-box; }
   .cgm-root {
     width: 100%;
     height: ${height}px;
     max-height: ${height}px;
-    background: #0d0e11;
+    background: #0a0a0c;
     color: #f4f4f5;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    padding: 12px 12px 11px 12px;
-    border-radius: 18px;
+    padding: 12px 12px 12px 12px;
+    border-radius: 16px;
     border: 1px solid rgba(255, 255, 255, 0.08);
     overflow-y: auto;
     overflow-x: hidden;
@@ -8531,218 +8605,108 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
   }
   .cgm-eyebrow {
     font-size: 9.5px;
-    font-weight: 800;
-    letter-spacing: 1.4px;
-    color: #8c8f99;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: #9ca3af;
     text-transform: uppercase;
   }
   .cgm-bar-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .cgm-running-pill {
-    font-size: 10px;
-    font-weight: 700;
-    color: #d4d4d8;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .live-chip {
-    font-size: 8.5px;
-    font-weight: 900;
-    letter-spacing: 0.6px;
-    color: #4ade80;
-    background: rgba(34, 197, 94, 0.12);
-    border: 1px solid rgba(34, 197, 94, 0.3);
-    padding: 2px 6px;
-    border-radius: 6px;
-    text-transform: uppercase;
-  }
-  .gdot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: ${isRunning ? '#22c55e' : '#f59e0b'};
-    box-shadow: 0 0 8px ${isRunning ? '#22c55e' : '#f59e0b'};
-    animation: liveDotPulse 1.6s ease-in-out infinite;
-    display: inline-block;
-    flex-shrink: 0;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #a1a1aa;
   }
   .cgm-main {
     position: relative;
-    background:
-      radial-gradient(circle at 85% 0%, rgba(234, 179, 8, 0.14), transparent 45%),
-      linear-gradient(180deg, #16171b 0%, #121316 100%);
+    background: linear-gradient(180deg, #161618 0%, #121214 100%);
     border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 15px;
-    padding: 13px 13px 11px 13px;
-    overflow: hidden;
+    border-radius: 14px;
+    padding: 13px 13px 12px 13px;
     flex-shrink: 0;
+    animation: cardBorderBreathe 4.5s ease-in-out infinite;
   }
-  .squad-ribbon {
-    position: absolute;
-    top: 0;
-    right: 0;
-    background: linear-gradient(135deg, #facc15, #ca8a04);
-    color: #111214;
-    font-size: 9px;
-    font-weight: 900;
-    letter-spacing: 0.7px;
-    padding: 4px 10px 4px 11px;
-    border-bottom-left-radius: 10px;
-    text-transform: uppercase;
-  }
-  .clan-name-row {
+  .clan-head-wrap {
     display: flex;
-    align-items: center;
-    gap: 7px;
-    padding-right: 98px;
-  }
-  .clan-name {
-    font-size: 18px;
-    font-weight: 900;
-    color: #ffffff;
-    letter-spacing: 0.2px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .clan-slogan {
-    font-size: 10px;
-    color: #d4c49c;
-    font-style: italic;
-    margin-top: 2px;
-    padding-right: 12px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .clan-meta {
-    font-size: 10px;
-    color: #8c8f99;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    margin-top: 3px;
-    margin-bottom: 9px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  .total-lbl {
-    font-size: 10.5px;
-    color: #9ca3af;
-    font-weight: 600;
-  }
-  .total-num {
-    font-size: 26px;
-    font-weight: 900;
-    color: #ffffff;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.5px;
-    line-height: 1.15;
-    margin-top: 1px;
-  }
-  .week-end {
-    font-size: 10.5px;
-    color: #a1a1aa;
-    margin-top: 3px;
+    align-items: flex-start;
+    gap: 11px;
     margin-bottom: 10px;
-    font-weight: 600;
-  }
-  .mid-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 11px;
   }
   .shield-badge {
-    width: 52px;
+    width: 44px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    padding-top: 1px;
   }
   .lv-pill {
-    margin-top: -8px;
-    background: #181611;
-    border: 1px solid #eab308;
-    color: #fde047;
-    font-size: 9.5px;
+    margin-top: -10px;
+    background: #1c1917;
+    border: 1px solid #d97706;
+    color: #fbbf24;
+    font-size: 8.5px;
     font-weight: 900;
-    padding: 1px 7px;
-    border-radius: 6px;
+    padding: 1px 6px;
+    border-radius: 5px;
     letter-spacing: 0.4px;
   }
-  .lb-card {
+  .clan-head-info {
     flex: 1;
     min-width: 0;
-    background: #101114;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 11px;
-    padding: 8px 10px;
   }
-  .lb-head {
-    font-size: 10px;
+  .clan-name {
+    font-size: 17px;
     font-weight: 800;
-    color: #d4d4d8;
-    margin-bottom: 6px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .lb-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 10.5px;
-    padding: 3px 5px;
-    border-radius: 6px;
-  }
-  .lb-row.dim { color: #52525b; }
-  .lb-row.me {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(226, 203, 152, 0.25);
     color: #ffffff;
-  }
-  .lb-bar {
-    flex: 1;
-    height: 4px;
-    border-radius: 99px;
-    background: rgba(255, 255, 255, 0.06);
-  }
-  .lb-rank { font-weight: 900; color: #facc15; flex-shrink: 0; }
-  .lb-name {
-    font-weight: 700;
+    letter-spacing: 0.3px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    flex: 1;
+    line-height: 1.25;
   }
-  .lb-tag { font-size: 9px; color: #86efac; font-weight: 700; flex-shrink: 0; }
-  .lb-prog-track {
-    width: 100%;
-    height: 5px;
-    border-radius: 99px;
-    background: rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-    margin-bottom: 5px;
-  }
-  .lb-prog-fill {
-    height: 100%;
-    border-radius: 99px;
-    background: linear-gradient(90deg, #eab308, #4ade80);
-  }
-  .lb-cutoff-row {
+  .clan-meta-line {
     display: flex;
-    justify-content: space-between;
-    font-size: 9.5px;
-    color: #9ca3af;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+    font-size: 10px;
+    color: #8c8f99;
+    font-weight: 500;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-  .lb-cutoff-row strong { color: #f4f4f5; }
+  .clan-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .total-block {
+    padding-left: 55px;
+    margin-bottom: 11px;
+  }
+  .total-lbl {
+    font-size: 10px;
+    color: #9ca3af;
+    font-weight: 500;
+  }
+  .total-num {
+    font-size: 25px;
+    font-weight: 900;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.4px;
+    line-height: 1.15;
+    margin-top: 1px;
+  }
+  .week-end {
+    font-size: 10px;
+    color: #9ca3af;
+    margin-top: 3px;
+    font-weight: 500;
+  }
   .metrics-foot {
     display: grid;
-    grid-template-columns: 0.9fr 1.15fr 1.2fr;
+    grid-template-columns: 0.9fr 1.15fr 1.15fr;
     gap: 6px;
     padding-top: 10px;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
@@ -8750,25 +8714,28 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
   }
   .mf-k {
     font-size: 8.5px;
-    font-weight: 800;
-    letter-spacing: 0.7px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
     color: #8c8f99;
     text-transform: uppercase;
     margin-bottom: 2px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
   .mf-v {
-    font-size: 13px;
-    font-weight: 800;
+    font-size: 12.5px;
+    font-weight: 700;
     color: #f4f4f5;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .mf-right { text-align: right; }
+  .mf-right .mf-k { justify-content: flex-end; }
   .mf-glory {
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 900;
-    color: #4ade80;
+    color: #ffffff;
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.4px;
     line-height: 1.05;
   }
   .split-bottom {
@@ -8778,19 +8745,22 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
     flex-shrink: 0;
   }
   .sub-card {
-    background: #141518;
+    background: #141416;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 13px;
     padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
   }
   .sub-card.running {
-    border-color: rgba(226, 203, 152, 0.32);
-    background: radial-gradient(circle at 90% 10%, rgba(34, 197, 94, 0.09), transparent 55%), #141518;
+    border-color: rgba(212, 175, 55, 0.25);
+    background: linear-gradient(180deg, #17171a 0%, #131315 100%);
   }
   .sc-eyebrow {
     font-size: 8.5px;
-    font-weight: 800;
-    letter-spacing: 0.9px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
     color: #8c8f99;
     text-transform: uppercase;
     display: flex;
@@ -8798,19 +8768,20 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
     gap: 5px;
     margin-bottom: 4px;
   }
-  .sub-card.running .sc-eyebrow { color: #d4c49c; }
+  .sub-card.running .sc-eyebrow { color: #d4d4d8; }
   .sc-title {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 800;
     color: #ffffff;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    margin-bottom: 6px;
+    margin-bottom: 7px;
   }
   .sc-title.mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: #e4e4e7;
+    color: #f4f4f5;
+    margin-bottom: 4px;
   }
   .sc-k {
     font-size: 9.5px;
@@ -8818,222 +8789,251 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
     margin-bottom: 2px;
   }
   .sc-val {
-    font-size: 17px;
+    font-size: 18px;
     font-weight: 900;
     color: #ffffff;
     font-variant-numeric: tabular-nums;
+    line-height: 1.15;
   }
-  .sc-sub {
-    font-size: 9.5px;
-    color: #86efac;
-    font-weight: 700;
-    margin-top: 3px;
+  .sc-action {
+    margin-top: 5px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: #a1a1aa;
+    font-size: 10px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .sc-action:hover { color: #fbbf24; }
+  .gdot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: ${isRunning ? '#22c55e' : '#f59e0b'};
+    animation: ${isRunning ? 'liveDotPulse 1.8s ease-in-out infinite' : 'none'};
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .mid-caption {
+    font-size: 10px;
+    color: #8c8f99;
+    padding: 0 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    flex-shrink: 0;
   }
-  .squad-panel {
-    background: #131418;
+  .sec-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #9ca3af;
+    padding: 2px 2px 0 2px;
+    flex-shrink: 0;
+  }
+  .details-card {
+    background: #141416;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 13px;
-    padding: 10px 11px;
-    flex: 1;
+    border-radius: 14px;
+    padding: 12px 13px;
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    gap: 10px;
   }
-  .squad-head {
+  .details-card.flash {
+    animation: focusFlash 0.9s ease-out;
+  }
+  .dc-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dc-group-id {
+    font-size: 14px;
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: 0.2px;
+  }
+  .dc-pill-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    margin-top: 6px;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: ${isRunning ? 'rgba(34, 197, 94, 0.12)' : 'rgba(245, 158, 11, 0.12)'};
+    border: 1px solid ${isRunning ? 'rgba(34, 197, 94, 0.35)' : 'rgba(245, 158, 11, 0.35)'};
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    color: #ffffff;
+    text-transform: uppercase;
+  }
+  .dc-updated {
+    font-size: 9.5px;
+    color: #8c8f99;
+    font-weight: 500;
+  }
+  .dc-glory-box {
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .dc-glory-k {
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: #9ca3af;
+    text-transform: uppercase;
+  }
+  .dc-glory-v {
+    font-size: 20px;
+    font-weight: 900;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+    margin-top: 1px;
+  }
+  .dc-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+    padding-top: 2px;
+  }
+  .dc-cell-k {
+    font-size: 9.5px;
+    color: #8c8f99;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 2px;
+  }
+  .dc-cell-v {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: #f4f4f5;
+  }
+  .dc-cell-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    color: inherit;
+  }
+  .dc-cell-btn:hover .dc-cell-v { color: #fbbf24; }
+  .bh-wrap {
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .bh-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 7px;
+    font-size: 9.5px;
+    margin-bottom: 5px;
   }
-  .squad-title {
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.9px;
-    color: #d4c49c;
-    text-transform: uppercase;
+  .bh-lbl { color: #8c8f99; font-weight: 600; }
+  .bh-pct { color: #fbbf24; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .bh-track {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    overflow: hidden;
   }
-  .squad-count {
-    font-size: 9px;
-    font-weight: 800;
-    color: #86efac;
-    background: rgba(34, 197, 94, 0.12);
-    border: 1px solid rgba(34, 197, 94, 0.28);
-    border-radius: 6px;
-    padding: 2px 6px;
+  .bh-fill {
+    position: relative;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #b45309 0%, #f59e0b 65%, #fde047 100%);
+    animation: bhFillGlow 2.4s ease-in-out infinite;
   }
-  .bot-list {
-    display: flex;
+  .bh-shimmer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 36%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent 0%, rgba(245, 158, 11, 0.35) 35%, rgba(255, 255, 255, 0.5) 50%, rgba(245, 158, 11, 0.35) 65%, transparent 100%);
+    animation: bhGoalSweep 2.4s ease-in-out infinite;
+    pointer-events: none;
+  }
+  .squad-drawer {
+    display: none;
     flex-direction: column;
     gap: 5px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
   }
+  .squad-drawer.open { display: flex; }
   .bot-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.055);
-    border-radius: 9px;
-    padding: 6px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 8px;
+    padding: 5px 8px;
   }
-  .bot-left {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    flex: 1;
-  }
-  .bot-idx {
-    font-size: 9px;
-    font-weight: 900;
-    color: #facc15;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    width: 18px;
-    flex-shrink: 0;
-  }
-  .bot-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 6px #22c55e;
-    flex-shrink: 0;
-  }
-  .bot-dot.idle {
-    background: #71717a;
-    box-shadow: none;
-  }
-  .bot-info {
-    min-width: 0;
-    flex: 1;
-  }
-  .bot-name {
-    font-size: 11px;
-    font-weight: 800;
-    color: #f4f4f5;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .bot-meta {
-    font-size: 9px;
-    color: #8c8f99;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .bot-glory {
-    font-size: 12px;
-    font-weight: 900;
-    color: #4ade80;
-    font-variant-numeric: tabular-nums;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    flex-shrink: 0;
-  }
-  .bot-badge {
-    font-size: 8.5px;
-    font-weight: 900;
-    letter-spacing: 0.6px;
-    color: #4ade80;
-    background: rgba(34, 197, 94, 0.12);
-    border: 1px solid rgba(34, 197, 94, 0.3);
-    border-radius: 6px;
-    padding: 2px 6px;
-    flex-shrink: 0;
-  }
-  .bot-badge.idle {
-    color: #a1a1aa;
-    background: rgba(161, 161, 170, 0.1);
-    border-color: rgba(161, 161, 170, 0.22);
-  }
-  .bot-more {
-    font-size: 9px;
-    color: #a1a1aa;
-    text-align: center;
-    padding-top: 2px;
-  }
-  .sync-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    background: #111216;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 10px;
-    padding: 7px 10px;
-    font-size: 9.5px;
-    color: #a1a1aa;
-    flex-shrink: 0;
-  }
-  .sync-left {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .sync-lbl {
-    font-weight: 800;
-    color: #e4e4e7;
-    white-space: nowrap;
-  }
-  .sync-right {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 9.5px;
-    color: #d4c49c;
-    font-weight: 700;
-    white-space: nowrap;
-  }
+  .bot-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .bot-dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .bot-info { min-width: 0; flex: 1; }
+  .bot-name { font-size: 10.5px; font-weight: 700; color: #f4f4f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bot-meta { font-size: 8.5px; color: #8c8f99; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .bot-glory { font-size: 11px; font-weight: 800; color: #4ade80; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .bot-empty { font-size: 9.5px; color: #9ca3af; text-align: center; padding: 4px 0; }
 </style>
 
 <div class="cgm-root">
   <div class="cgm-bar">
     <div class="cgm-eyebrow">CLAN · GROUP MAP</div>
-    <div class="cgm-bar-right">
-      <div class="cgm-running-pill">
-        <span class="gdot"></span>
-        <span>${runningGroups} running / ${totalGroups} groups</span>
-      </div>
-      <span class="live-chip">${isRunning ? `${refreshSec}s LIVE` : 'DONE'}</span>
-    </div>
+    <div class="cgm-bar-right">${runningGroups} running / ${totalGroups} groups</div>
   </div>
 
   <div class="cgm-main">
-    <div class="squad-ribbon">${inTop ? '★ TOP 100 CLAN!' : '★ SUPER SQUAD!'}</div>
-
-    <div class="clan-name-row">
-      <div class="clan-name">${clanName}</div>
-    </div>
-    ${clanSlogan ? `<div class="clan-slogan">“${escapeHtml(clanSlogan)}”</div>` : ''}
-    <div class="clan-meta">${metaParts.join(' &nbsp;|&nbsp; ')}</div>
-
-    <div class="total-lbl">Clan total glory</div>
-    <div class="total-num">${clanTotalFmt}</div>
-    <div class="week-end" id="cgmWeekEnd">${escapeHtml(countdown.text)}</div>
-
-    <div class="mid-row">
+    <div class="clan-head-wrap">
       <div class="shield-badge">
-        <svg width="42" height="44" viewBox="0 0 44 48" fill="none">
-          <path d="M22 3L39 10V23C39 33.8 31.6 42.2 22 45C12.4 42.2 5 33.8 5 23V10L22 3Z" fill="url(#shGrad)" stroke="#facc15" stroke-width="2.2"/>
-          <path d="M22 10L32 14.5V22.5C32 29.4 27.6 34.8 22 37C16.4 34.8 12 29.4 12 22.5V14.5L22 10Z" fill="#181510" stroke="#fde047" stroke-width="1.2"/>
-          <polygon points="22,15 24.1,19.4 29,20 25.4,23.3 26.3,28 22,25.7 17.7,28 18.6,23.3 15,20 19.9,19.4" fill="#facc15"/>
+        <svg width="38" height="40" viewBox="0 0 44 48" fill="none">
+          <path d="M22 3L39 10V23C39 33.8 31.6 42.2 22 45C12.4 42.2 5 33.8 5 23V10L22 3Z" fill="url(#shGrad)" stroke="#d97706" stroke-width="2"/>
+          <path d="M22 10L32 14.5V22.5C32 29.4 27.6 34.8 22 37C16.4 34.8 12 29.4 12 22.5V14.5L22 10Z" fill="#181510" stroke="#fbbf24" stroke-width="1.2"/>
+          <polygon points="22,15 24.1,19.4 29,20 25.4,23.3 26.3,28 22,25.7 17.7,28 18.6,23.3 15,20 19.9,19.4" fill="#fbbf24"/>
           <defs>
             <linearGradient id="shGrad" x1="5" y1="3" x2="39" y2="45" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#eab308"/>
-              <stop offset="1" stop-color="#854d0e"/>
+              <stop stop-color="#f59e0b"/>
+              <stop offset="1" stop-color="#78350f"/>
             </linearGradient>
           </defs>
         </svg>
         <div class="lv-pill">LV.${levelStr}</div>
       </div>
 
-      <div class="lb-card">
-        <div class="lb-head"><span>${regFlag}</span><span>${regCode} · Weekly top 100</span></div>
-        ${leaderboardHtml}
+      <div class="clan-head-info">
+        <div class="clan-name">${clanName}</div>
+        <div class="clan-meta-line">
+          <span class="clan-meta-item">🆔 ${clanId}</span>
+          <span class="clan-meta-item">🌐 ${regCode}</span>
+          <span class="clan-meta-item">⊞ ${totalGroups} ${totalGroups === 1 ? 'GROUP' : 'GROUPS'}</span>
+        </div>
       </div>
+    </div>
+
+    <div class="total-block">
+      <div class="total-lbl">Clan total glory</div>
+      <div class="total-num">${clanTotalFmt}</div>
+      <div class="week-end" id="cgmWeekEnd">${escapeHtml(countdown.text)}</div>
     </div>
 
     <div class="metrics-foot">
@@ -9054,52 +9054,97 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
 
   <div class="split-bottom">
     <div class="sub-card">
-      <div class="sc-eyebrow">CLAN · WEEKLY</div>
-      <div class="sc-title">${clanName}</div>
-      <div class="sc-k">Weekly glory</div>
-      <div class="sc-val">${weeklyFmt}</div>
-      <div class="sc-sub" style="color:#a1a1aa;">${
-        inTop && rank > 0
-          ? `Rank #${rank} in ${regCode}`
-          : remainingToTop100 > 0
-            ? `Gap: ${remainingToTop100.toLocaleString('en-US')} to Top 100`
-            : `Updated: ${updatedStr}`
-      }</div>
+      <div>
+        <div class="sc-eyebrow">CLAN</div>
+        <div class="sc-title">${clanName}</div>
+      </div>
+      <div>
+        <div class="sc-k">Weekly glory</div>
+        <div class="sc-val">${weeklyFmt}</div>
+      </div>
     </div>
 
     <div class="sub-card running">
-      <div class="sc-eyebrow"><span class="gdot"></span><span>${isRunning ? 'RUNNING GROUP' : 'GROUP STATUS'}</span></div>
-      <div class="sc-title mono">#${groupId}</div>
-      <div class="sc-k">Live group output</div>
-      <div class="sc-val">${groupGloryFmt} <span style="font-size:11px;font-weight:700;color:#a1a1aa;">glory</span></div>
-      <div class="sc-sub">${runningBots}/${totalBots} bots · ${uptimeStr} →</div>
+      <div>
+        <div class="sc-eyebrow"><span class="gdot"></span><span>${isRunning ? 'RUNNING GROUP' : 'GROUP STATUS'}</span></div>
+        <div class="sc-title mono">#${groupId}</div>
+      </div>
+      <div>
+        <div class="sc-val">${groupGloryFmt} <span style="font-size:11px;font-weight:600;color:#a1a1aa;">glory</span></div>
+        <button type="button" class="sc-action" onclick="focusGroupDetails()">View group →</button>
+      </div>
     </div>
   </div>
 
-  <div class="squad-panel">
-    <div class="squad-head">
-      <div class="squad-title">🤖 BOT SQUAD · LIVE TELEMETRY</div>
-      <div class="squad-count">${runningBots}/${totalBots} ONLINE</div>
+  <div class="mid-caption">${runningGroups} running groups · Clan ${clanId} · Glory updates on refresh</div>
+
+  <div class="sec-title">Group details &amp; controls</div>
+
+  <div class="details-card" id="groupDetailsCard">
+    <div class="dc-top">
+      <div>
+        <div class="dc-group-id">Group ${groupId}</div>
+        <div class="dc-pill-row">
+          <div class="status-pill"><span class="gdot"></span><span>${isRunning ? 'RUNNING' : escapeHtml(String(opts.groupStatus || 'STOPPED').toUpperCase())}</span></div>
+          <div class="dc-updated">updated ${updatedStr} · ${orderId}</div>
+        </div>
+      </div>
+      <div class="dc-glory-box">
+        <div class="dc-glory-k">★ GLORY</div>
+        <div class="dc-glory-v">${groupGloryFmt}</div>
+      </div>
     </div>
-    <div class="bot-list">
+
+    <div class="dc-grid">
+      <div>
+        <div class="dc-cell-k">🌐 Region</div>
+        <div class="dc-cell-v">${regCode}</div>
+      </div>
+      <button type="button" class="dc-cell-btn" onclick="toggleSquadDrawer()">
+        <div class="dc-cell-k">👥 Accounts</div>
+        <div class="dc-cell-v">${runningBots > 0 ? runningBots : totalBots} ▾</div>
+      </button>
+      <div>
+        <div class="dc-cell-k">🕒 Uptime</div>
+        <div class="dc-cell-v">${uptimeStr}</div>
+      </div>
+      <div>
+        <div class="dc-cell-k">🎮 Last match</div>
+        <div class="dc-cell-v">${lastMatchStr}</div>
+      </div>
+    </div>
+
+    <div class="squad-drawer" id="squadDrawer">
       ${botRowsHtml}
     </div>
-  </div>
 
-  <div class="sync-foot">
-    <div class="sync-left">
-      <span class="gdot"></span>
-      <span class="sync-lbl">Updated ${updatedStr}</span>
+    <div class="bh-wrap">
+      <div class="bh-head">
+        <span class="bh-lbl">BH goal</span>
+        <span class="bh-pct" id="bhPctVal">${computedGoalPct}%</span>
+      </div>
+      <div class="bh-track">
+        <div class="bh-fill" style="width:${computedGoalPct}%;"></div>
+        <div class="bh-shimmer"></div>
+      </div>
     </div>
-    <div class="sync-right">${
-      isRunning
-        ? `<span id="cgmNextSync">Next sync: ${refreshSec}s</span> · ${orderId}`
-        : `Final sync · ${orderId}`
-    }</div>
   </div>
 </div>
 
 <script>
+  function focusGroupDetails() {
+    var card = document.getElementById('groupDetailsCard');
+    if (card) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      card.classList.remove('flash');
+      void card.offsetWidth;
+      card.classList.add('flash');
+    }
+  }
+  function toggleSquadDrawer() {
+    var d = document.getElementById('squadDrawer');
+    if (d) d.classList.toggle('open');
+  }
   (function() {
     var rem = ${countdown.remainingMinutes};
     var el = document.getElementById('cgmWeekEnd');
@@ -9111,15 +9156,6 @@ export function generateClanGroupMapHtml(opts: ClanGroupMapCardOptions): string 
         var m = rem % 60;
         el.textContent = d > 0 ? ('Week ends in ' + d + 'd ' + h + 'h ' + m + 'm') : ('Week ends in ' + h + 'h ' + m + 'm');
       }, 60000);
-    }
-
-    var syncEl = document.getElementById('cgmNextSync');
-    var sec = ${refreshSec};
-    if (syncEl && ${isRunning ? 'true' : 'false'}) {
-      setInterval(function() {
-        sec = sec > 1 ? sec - 1 : ${refreshSec};
-        syncEl.textContent = 'Next sync: ' + sec + 's';
-      }, 1000);
     }
   })();
 </script>

@@ -67,9 +67,13 @@ import {
   adminRejectOrCancelOrder,
   sendLiveGloryCardToWhatsApp,
   sendPhase5GuildConfigCard,
+  isMasterGloryAdminTenant,
+  resolveFFGloryCredentials,
+  sendLiveGroupCardByGroupIdToWhatsApp,
   type AutoOrderWhatsAppDispatcher,
   type GuildBotQuantity,
 } from "./autoOrderService";
+import { ffgloryClient } from "./ffgloryClient";
 import {
   renderWelcomeCardPng,
   renderQuantityCardPng,
@@ -8387,7 +8391,9 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
     if (Array.isArray(product.packages) && product.packages.length > 0) {
       return [
         `🔑 *Key Prices (Days / Price):*`,
-        ...product.packages.map((pk) => `  • 📅 *${pk.days}:* ${pk.price}`),
+        ...product.packages.map(
+          (pk) => `  • 📅 *${pk.days}:* ${pk.price}${pk.inStock === false ? " _(Out of Stock)_" : ""}`
+        ),
       ].join("\n");
     }
     return `💰 *Price:* ${product.price}`;
@@ -9042,8 +9048,10 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
       updatedAt: Date.now(),
     });
 
+    const availablePackages = packages.filter((pk) => pk.inStock !== false);
+    const selectablePackages = availablePackages.length > 0 ? availablePackages : packages;
     const buttons = [
-      ...packages.slice(0, 9).map((pk) => ({
+      ...selectablePackages.slice(0, 9).map((pk) => ({
         id: `biz_buy_pkg:${product.id}:${pk.id}`,
         text: `🔑 ${pk.days} • ${pk.price}`,
       })),
@@ -9242,6 +9250,68 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
     return `${prefix}${slug}`;
   }
 
+  async sendBusinessCatalogTextFallback(
+    jid: string,
+    msg: any,
+    store: BusinessStoreData,
+    prefix: string
+  ) {
+    if (!this.sock) return;
+    const products = Array.isArray(store.products) ? store.products : [];
+    const orderedCats = Array.from(
+      new Set([...(store.categories || []), ...products.map((p) => p.category)])
+    ).filter((cat) => products.some((p) => p.category === cat));
+
+    const header = [
+      `🛍️ *${store.storeName || "YASHI BUSINESS STORE"} — PANELS MENU*`,
+      `📌 _කැමති Panel Command එක Send කර Day Package එක තෝරා Order කරන්න 👇_`,
+      ``,
+    ].join("\n");
+
+    const chunks: string[] = [];
+    let current = header;
+
+    for (const cat of orderedCats) {
+      const catItems = products.filter((p) => p.category === cat);
+      const catHeader = `━━ *${cat}* (${catItems.length}) ━━\n`;
+      if ((current + catHeader).length > 3400) {
+        chunks.push(current.trim());
+        current = "";
+      }
+      current += catHeader;
+
+      for (const p of catItems) {
+        const cmd = this.getBusinessPanelCommand(p, prefix);
+        const pkgs = Array.isArray(p.packages) ? p.packages : [];
+        const daysText =
+          pkgs.length > 0
+            ? pkgs
+                .map((pk) => `${pk.days}: ${pk.price}${pk.inStock === false ? " (OOS)" : ""}`)
+                .join(" | ")
+            : p.price;
+        const line = `${p.inStock ? "🟢" : "🔴"} *${p.name}* — \`${cmd}\`\n   📅 ${daysText}\n`;
+        if ((current + line).length > 3600) {
+          chunks.push(current.trim());
+          current = "";
+        }
+        current += line;
+      }
+      current += "\n";
+    }
+
+    if (current.trim()) {
+      chunks.push(current.trim());
+    }
+
+    for (let i = 0; i < chunks.length; i++) {
+      const sent = await this.sock
+        .sendMessage(jid, { text: chunks[i] }, i === 0 && msg ? { quoted: msg } : undefined)
+        .catch(() => null);
+      this.trackSentMessageId(sent);
+    }
+    this.state.autoRepliesSentCount++;
+  }
+
   async sendBusinessCatalogAppMenu(
     jid: string,
     msg: any,
@@ -9257,6 +9327,11 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
         { text: `🛍️ *${store.storeName || "YASHI BUSINESS STORE"}*\n\nදැනට Panels ඇතුළත් කර නොමැත.` },
         msg ? { quoted: msg } : undefined
       ).catch(() => {});
+      return;
+    }
+
+    if (!this.isUiMenuSupported(msg, jid)) {
+      await this.sendBusinessCatalogTextFallback(jid, msg, store, prefix);
       return;
     }
 
@@ -9279,7 +9354,7 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
       })
     );
 
-    const dynamicHeight = calculateBusinessCatalogHtmlHeight(store.categories, products);
+    const dynamicHeight = calculateBusinessCatalogHtmlHeight(store.categories, mappedItems);
 
     const markup = generateBusinessCatalogHtmlApp({
       storeName: store.storeName,
@@ -9291,11 +9366,14 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
 
     try {
       const result = await sendHtmlApp(this.sock, jid, markup, {
-        title: `🛍️ ${store.storeName || "YASHI BUSINESS"} • PANELS MENU`,
+        title: `🛍️ ${store.storeName || "YASHI BUSINESS"} • PANELS MENU (${products.length})`,
         height: dynamicHeight,
         bypassDownload: true,
       });
       if (result.success) {
+        if (result.messageId) {
+          this.trackSentMessageId({ key: { id: result.messageId } });
+        }
         this.state.autoRepliesSentCount++;
         this.addLog("INFO", `✅ [BIZ HTML APP] Delivered categorized App UI Card menu (${products.length} panels, ${dynamicHeight}px) to ${jid.split("@")[0]}`);
         return;
@@ -9304,6 +9382,8 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
     } catch (htmlErr: any) {
       this.addLog("WARN", `[BIZ HTML APP] Failed sending HTML UI Menu: ${htmlErr?.message || htmlErr}`);
     }
+
+    await this.sendBusinessCatalogTextFallback(jid, msg, store, prefix);
   }
 
   async sendBusinessPanelDetailsByCommand(
@@ -9342,22 +9422,24 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
       .filter(Boolean)
       .join("\n");
 
+    const availablePackages = packages.filter((pk) => pk.inStock !== false);
     let buttons: Array<{ id: string; text: string }> = [];
     if (!product.inStock) {
       buttons = [
         { id: "biz_all_ui_menu", text: "📋 All Panels (.panal)" },
       ];
-    } else if (packages.length > 1) {
+    } else if (availablePackages.length > 1) {
       buttons = [
-        ...packages.slice(0, 8).map((pk) => ({
+        ...availablePackages.slice(0, 9).map((pk) => ({
           id: `biz_buy_pkg:${product.id}:${pk.id}`,
           text: `🔑 ${pk.days} • ${pk.price}`,
         })),
         { id: "biz_all_ui_menu", text: "📋 All Panels (.panal)" },
       ];
-    } else if (packages.length === 1) {
+    } else if (availablePackages.length === 1) {
+      const onlyPkg = availablePackages[0];
       buttons = [
-        { id: `biz_buy:${product.id}`, text: `🛒 Buy (${packages[0].days} • ${packages[0].price})` },
+        { id: `biz_buy_pkg:${product.id}:${onlyPkg.id}`, text: `🛒 Buy (${onlyPkg.days} • ${onlyPkg.price})` },
         { id: "biz_all_ui_menu", text: "📋 All Panels (.panal)" },
       ];
     } else {
@@ -9395,7 +9477,10 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
       const chatState = this.businessChatState.get(jid);
       const chatStep = chatState?.step;
       const brandName = store.storeName || this.state.config.botName || "YASHI HALLS";
-      const aoSettings = getAutoOrderState(this.userId).settings;
+      const aoState = getAutoOrderState(this.userId);
+      const aoSettings = aoState.settings;
+      const isGloryAdmin = isMasterGloryAdminTenant(this.userId);
+      const guildFlowActive = isGloryAdmin && Boolean(aoSettings.guildFlowEnabled);
 
       // 00-RECEIPT. DETECT CUSTOMER PAYMENT RECEIPT UPLOAD (IMAGE / PDF / DOCUMENT) EVEN WITH EMPTY CAPTION
       const rawMsgObj = msg?.message || {};
@@ -9752,8 +9837,97 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
         return;
       }
 
-      // 00-GUILD. INTERACTIVE GUILD ORDER FLOW (PHASES 1, 2, 3, 5, 6, 7, 8)
-      if (aoSettings.guildFlowEnabled) {
+      // 00-GLORY. LIVE GLORY STATUS CARD COMMAND (.glory / .liveglory) — MASTER ADMIN TENANT ONLY
+      if (
+        isGloryAdmin &&
+        (lower === `${prefix.toLowerCase()}glory` ||
+          lower === ".glory" ||
+          lower === `${prefix.toLowerCase()}liveglory` ||
+          lower === ".liveglory" ||
+          lower.startsWith(`${prefix.toLowerCase()}glory `) ||
+          lower.startsWith(".glory ") ||
+          lower.startsWith(`${prefix.toLowerCase()}liveglory `) ||
+          lower.startsWith(".liveglory "))
+      ) {
+        const arg = trimmed.replace(/^\S+\s*/, "").trim();
+        const dispatcher = this.getAutoOrderWhatsAppDispatcher();
+        const orderIdMatch = arg.match(/^(YH-\d{3,10})$/i);
+        if (orderIdMatch) {
+          const targetOrdId = orderIdMatch[1].toUpperCase();
+          const res = await sendLiveGloryCardToWhatsApp(this.userId, targetOrdId, dispatcher, { force: true });
+          if (!res.sent) {
+            await this.sock
+              .sendMessage(jid, { text: `⚠️ *Live Glory (${targetOrdId}):* ${res.message}` }, msg ? { quoted: msg } : undefined)
+              .catch(() => {});
+          }
+          return;
+        }
+
+        if (isOwner || msg.key.fromMe) {
+          const { creds } = resolveFFGloryCredentials(this.userId);
+          if (!creds.apiKey || !creds.masterKey) {
+            await this.sock
+              .sendMessage(jid, { text: "⚠️ FFGlory API credentials are not configured yet." }, msg ? { quoted: msg } : undefined)
+              .catch(() => {});
+            return;
+          }
+          let targetGroupId = /^\d+$/.test(arg) ? arg : "";
+          if (!targetGroupId) {
+            try {
+              const groups = await ffgloryClient.getMyGroups(creds);
+              const activeGroup =
+                groups.find((g) => String(g.status || "").toLowerCase() === "running") || groups[0];
+              if (activeGroup?.group_id) {
+                targetGroupId = String(activeGroup.group_id);
+              }
+            } catch (grpErr: any) {
+              await this.sock
+                .sendMessage(jid, { text: `⚠️ FFGlory API Error: ${grpErr?.message || "Failed to fetch active groups"}` }, msg ? { quoted: msg } : undefined)
+                .catch(() => {});
+              return;
+            }
+          }
+          if (!targetGroupId) {
+            await this.sock
+              .sendMessage(jid, { text: "ℹ️ No active Glory Bot groups found on FFGlory right now." }, msg ? { quoted: msg } : undefined)
+              .catch(() => {});
+            return;
+          }
+          const sentRes = await sendLiveGroupCardByGroupIdToWhatsApp(this.userId, targetGroupId, jid, dispatcher);
+          if (!sentRes.sent) {
+            await this.sock
+              .sendMessage(jid, { text: `⚠️ Live Glory Notice: ${sentRes.message}` }, msg ? { quoted: msg } : undefined)
+              .catch(() => {});
+          }
+          return;
+        }
+
+        const custDeliveredOrder = aoState.orders.find(
+          (o) =>
+            o.delivery?.groupId &&
+            (o.customerJid === jid || (senderNumber && o.customerNumber === senderNumber))
+        );
+        if (custDeliveredOrder) {
+          const res = await sendLiveGloryCardToWhatsApp(this.userId, custDeliveredOrder.id, dispatcher, { force: true });
+          if (!res.sent) {
+            await this.sock
+              .sendMessage(jid, { text: `⚠️ Live Glory Notice: ${res.message}` }, msg ? { quoted: msg } : undefined)
+              .catch(() => {});
+          }
+        } else {
+          await this.sock
+            .sendMessage(
+              jid,
+              { text: "ℹ️ ඔබට දැනට සක්‍රිය Guild Glory Group එකක් නොමැත. Order ID එක සමඟ `.glory YH-123456` ලෙස යවන්න." },
+              msg ? { quoted: msg } : undefined
+            )
+            .catch(() => {});
+        }
+        return;
+      }
+
+      // 00-GUILD. INTERACTIVE GUILD ORDER FLOW (PHASES 1, 2, 3, 5, 6, 7, 8 — MASTER ADMIN TENANT ONLY)
+      if (guildFlowActive) {
         // Phase 1 Trigger: Welcome Card (button or explicit keywords)
         if (
           trimmed === "guild_welcome_menu" ||
@@ -9949,13 +10123,9 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
         lower === ".panel";
 
       if (isPanalCommand) {
-        this.addLog("CMD", `💼 [BUSINESS BOT] ${trimmed} service menu requested by ${senderNumber}`);
-        if (aoSettings.guildFlowEnabled) {
-          await this.sendGuildWelcomeCard(jid, msg, brandName);
-        } else {
-          this.businessChatState.set(jid, { step: "catalog", updatedAt: Date.now() });
-          await this.sendBusinessCatalogAppMenu(jid, msg, store);
-        }
+        this.addLog("CMD", `💼 [BUSINESS BOT] ${trimmed} panel catalog requested by ${senderNumber}`);
+        this.businessChatState.set(jid, { step: "catalog", updatedAt: Date.now() });
+        await this.sendBusinessCatalogAppMenu(jid, msg, store);
         return;
       }
 
@@ -10102,7 +10272,7 @@ Applied filter: *${args||"Cyberpunk Glow"}* with contrast correction.`);break}}
       }
 
       // PHASE 1 WELCOME CARD — STRICTLY ONCE PER CUSTOMER (persisted in welcomed_customers.json)
-      if (!isGroup && aoSettings.guildFlowEnabled && aoSettings.welcomeOnFirstMessage) {
+      if (!isGroup && guildFlowActive && aoSettings.welcomeOnFirstMessage) {
         const alreadyWelcomed = this.hasReceivedBusinessWelcome(jid, msg);
         if (!alreadyWelcomed && !trimmed.startsWith(prefix) && !trimmed.startsWith(".")) {
           this.markBusinessCustomerWelcomed(jid, msg);

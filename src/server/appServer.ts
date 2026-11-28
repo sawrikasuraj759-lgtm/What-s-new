@@ -45,6 +45,10 @@ import {
   saveBusinessAssetFromBase64,
 } from './businessStore';
 import {
+  getDripClientStatus,
+  syncDripClientProductsToStore,
+} from './dripClientService';
+import {
   getBusinessPayState,
   updateBusinessPayConfig,
   rotateBusinessPaySecret,
@@ -84,6 +88,9 @@ import {
   buildOrderPortalUrl,
   resolveStoredReceiptFilePath,
   registerPublicPortalBaseUrl,
+  isMasterGloryAdminEmail,
+  fetchLiveFFGloryGroupCardData,
+  sendLiveGroupCardByGroupIdToWhatsApp,
   type GuildBotQuantity,
 } from './autoOrderService';
 import { ffgloryClient, FFGloryApiError } from './ffgloryClient';
@@ -183,6 +190,18 @@ async function startServer() {
         code: 'BUSINESS_TIER_REQUIRED',
         currentPlan: tier,
         message: 'Active BUSINESS subscription required. Submit manual bank transfer and wait for admin approval.',
+      });
+    }
+    next();
+  };
+
+  const requireMasterGloryAdmin = (req: Request, res: Response, next: () => void) => {
+    const principal = (req as any).authPrincipal as AuthenticatedPrincipal | undefined;
+    if (!principal?.email || !isMasterGloryAdminEmail(principal.email)) {
+      return res.status(403).json({
+        success: false,
+        code: 'GLORY_ADMIN_ONLY',
+        message: 'FFGlory API & Glory Bot Console is strictly restricted to Master Admin (sawrikasuraj759@gmail.com).',
       });
     }
     next();
@@ -922,6 +941,43 @@ async function startServer() {
     }
   });
 
+  app.get('/api/business-store/dripclient/status', requireMasterGloryAdmin, (req: Request, res: Response) => {
+    try {
+      const tenantId = getBizStoreTenantId(req);
+      const status = getDripClientStatus(tenantId);
+      res.json({ success: true, status });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'Failed to read DripClient status' });
+    }
+  });
+
+  app.post('/api/business-store/dripclient/sync', requireMasterGloryAdmin, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getBizStoreTenantId(req);
+      const rawKey = req.body?.apiKey;
+      const apiKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined;
+      if (apiKey && (apiKey.length < 16 || apiKey.length > 256 || /\s/.test(apiKey))) {
+        return res.status(400).json({ success: false, message: 'Invalid DripClient API key format.' });
+      }
+      const result = await syncDripClientProductsToStore(tenantId, { apiKey });
+      const status = getDripClientStatus(tenantId);
+      res.json({
+        success: true,
+        data: result.store,
+        summary: {
+          totalProducts: result.totalProducts,
+          totalVariants: result.totalVariants,
+          inStockProducts: result.inStockProducts,
+          outOfStockProducts: result.outOfStockProducts,
+          syncedAt: result.syncedAt,
+        },
+        status,
+      });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err?.message || 'Failed to sync DripClient panels' });
+    }
+  });
+
   // --- YASHI HALLS PAY (BUSINESS BOT APK <-> BOT API SYSTEM) ---
   const extractPaySecret = (req: Request): string => {
     const authHeader = String(req.headers['authorization'] || '');
@@ -1268,8 +1324,8 @@ async function startServer() {
     }
   });
 
-  // --- AUTO ORDER MANAGEMENT & FFGLORY API DELIVERY ROUTES ---
-  app.use('/api/auto-orders', requireAuthenticatedUser, requireBusinessTier);
+  // --- AUTO ORDER MANAGEMENT & FFGLORY API DELIVERY ROUTES (MASTER ADMIN ONLY) ---
+  app.use('/api/auto-orders', requireAuthenticatedUser, requireBusinessTier, requireMasterGloryAdmin);
 
   const getBizActor = (req: Request): string => {
     const principal = (req as any).authPrincipal as AuthenticatedPrincipal | undefined;
@@ -1452,6 +1508,67 @@ async function startServer() {
       });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err?.message || 'Failed to load FFGlory live data' });
+    }
+  });
+
+  app.get('/api/auto-orders/ffglory/group-card/:groupId', async (req: Request, res: Response) => {
+    try {
+      const tenantId = getBizStoreTenantId(req);
+      const groupId = String(req.params.groupId || '').trim();
+      const force = req.query.force === 'true';
+      const store = getBusinessStore(tenantId);
+      const result = await fetchLiveFFGloryGroupCardData(tenantId, groupId, {
+        force,
+        brandName: store.storeName || 'YASHI HALLS',
+      });
+      res.status(result.success ? 200 : 400).json({
+        success: result.success,
+        data: result.success
+          ? {
+              groupId: result.groupId,
+              snapshot: result.snapshot,
+              cardHtml: result.cardHtml,
+            }
+          : null,
+        message: result.message,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'Failed to render live FFGlory group card' });
+    }
+  });
+
+  app.post('/api/auto-orders/ffglory/group-card/:groupId/send-whatsapp', async (req: Request, res: Response) => {
+    try {
+      const tenantId = getBizStoreTenantId(req);
+      const groupId = String(req.params.groupId || '').trim();
+      const engine = getBotEngine(tenantId);
+      const rawNum = String(req.body?.phoneNumber || req.body?.targetJid || '').trim();
+      let targetJid = '';
+      if (rawNum.includes('@')) {
+        targetJid = rawNum;
+      } else if (rawNum) {
+        const cleanDigits = normalizeWhatsAppNumber(rawNum) || rawNum.replace(/\D/g, '');
+        if (cleanDigits.length >= 8) targetJid = `${cleanDigits}@s.whatsapp.net`;
+      }
+      if (!targetJid) {
+        const dispatcher = engine.getAutoOrderWhatsAppDispatcher();
+        targetJid = dispatcher.getConnectedBotJid?.() || dispatcher.getOwnerJid?.() || '';
+      }
+      if (!targetJid) {
+        return res.status(400).json({
+          success: false,
+          message: 'No target WhatsApp number or online Business Bot session found.',
+        });
+      }
+      const result = await sendLiveGroupCardByGroupIdToWhatsApp(
+        tenantId,
+        groupId,
+        targetJid,
+        engine.getAutoOrderWhatsAppDispatcher()
+      );
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'Failed to send live Glory Card to WhatsApp' });
     }
   });
 
