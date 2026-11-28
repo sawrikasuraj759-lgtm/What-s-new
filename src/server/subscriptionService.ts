@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { adminStore } from './adminStore';
-import { getBotEngine } from './botEngine';
+import { isAuthorizedAdminEmail } from './authService';
+import { getBotEngine, registerSubscriptionTierResolver } from './botEngine';
 
 export type SubscriptionPlanId = 'mini' | 'pro' | 'business';
 export type PaidPackageId = 'pro' | 'business';
@@ -169,6 +170,8 @@ class SubscriptionService {
   constructor() {
     this.ensureDirs();
     this.db = this.loadDb();
+    registerSubscriptionTierResolver((tenantId) => this.resolveTierForBotTenant(tenantId));
+    this.runExpiryAndReminderSweep();
   }
 
   private ensureDirs() {
@@ -239,18 +242,111 @@ class SubscriptionService {
 
   private findRecord(userId?: string, email?: string): UserSubscriptionRecord | null {
     const cleanEmail = normalizeEmail(email);
+    const rawId = String(userId || '').trim();
     const key = normalizeUserIdKey(userId, cleanEmail);
     if (this.db.subscriptions[key]) {
       return this.db.subscriptions[key];
     }
-    if (cleanEmail) {
-      for (const rec of Object.values(this.db.subscriptions)) {
-        if (normalizeEmail(rec.email) === cleanEmail) {
-          return rec;
+    if (rawId && this.db.subscriptions[rawId]) {
+      return this.db.subscriptions[rawId];
+    }
+
+    const candidateEmails = new Set<string>();
+    const candidateIds = new Set<string>();
+    if (cleanEmail) candidateEmails.add(cleanEmail);
+    if (rawId) candidateIds.add(rawId);
+    if (key) candidateIds.add(key);
+
+    try {
+      const cust =
+        (rawId ? adminStore.getCustomer(rawId) : undefined) ||
+        (cleanEmail ? adminStore.getCustomer(cleanEmail) : undefined);
+      if (cust) {
+        if (cust.email) candidateEmails.add(normalizeEmail(cust.email));
+        if (cust.id) candidateIds.add(String(cust.id).trim());
+        if (Array.isArray(cust.aliases)) {
+          for (const a of cust.aliases) {
+            if (typeof a === 'string' && a.trim()) candidateIds.add(a.trim());
+          }
         }
+      }
+    } catch {}
+
+    for (const cid of candidateIds) {
+      if (this.db.subscriptions[cid]) {
+        return this.db.subscriptions[cid];
+      }
+    }
+    for (const rec of Object.values(this.db.subscriptions)) {
+      const recEmail = normalizeEmail(rec.email);
+      if (recEmail && candidateEmails.has(recEmail)) {
+        return rec;
+      }
+      if (rec.userId && candidateIds.has(rec.userId)) {
+        return rec;
       }
     }
     return null;
+  }
+
+  private getAllTenantIdsForRecord(rec: { userId?: string; email?: string }): string[] {
+    const ids = new Set<string>();
+    const add = (val?: string) => {
+      const clean = String(val || '').trim();
+      if (
+        clean &&
+        clean !== 'guest' &&
+        clean !== 'default' &&
+        clean !== 'primary' &&
+        clean !== 'undefined' &&
+        clean !== 'null'
+      ) {
+        ids.add(clean);
+      }
+    };
+
+    const cleanEmail = normalizeEmail(rec.email);
+    add(rec.userId);
+    if (cleanEmail) {
+      add(`user_${cleanEmail.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
+    }
+    try {
+      const cust =
+        (rec.userId ? adminStore.getCustomer(rec.userId) : undefined) ||
+        (cleanEmail ? adminStore.getCustomer(cleanEmail) : undefined);
+      if (cust) {
+        add(cust.id);
+        if (Array.isArray(cust.aliases)) {
+          for (const a of cust.aliases) {
+            add(a);
+          }
+        }
+      }
+    } catch {}
+
+    return Array.from(ids);
+  }
+
+  private resolveTierForBotTenant(tenantId: string): SubscriptionPlanId | null {
+    const rawTenant = String(tenantId || '').trim();
+    if (!rawTenant) return null;
+    const baseId = rawTenant.replace(/__business$/, '');
+    if (!baseId || baseId === 'primary' || baseId === 'default' || baseId === 'guest') {
+      return null;
+    }
+
+    let resolvedEmail = '';
+    try {
+      const cust = adminStore.getCustomer(baseId);
+      if (cust?.email) {
+        resolvedEmail = normalizeEmail(cust.email);
+      }
+    } catch {}
+
+    const rec = this.findRecord(baseId, resolvedEmail || undefined);
+    const effectiveEmail = resolvedEmail || normalizeEmail(rec?.email);
+    const isAdmin = Boolean(effectiveEmail && isAuthorizedAdminEmail(effectiveEmail));
+    return this.getEffectiveTier(baseId, effectiveEmail || undefined, isAdmin);
   }
 
   private ensureRecord(userId: string, email: string, username?: string): UserSubscriptionRecord {
@@ -293,26 +389,32 @@ class SubscriptionService {
     return record;
   }
 
-  private syncBotTierForUser(userId: string, plan: SubscriptionPlanId) {
+  private syncBotTierForUser(userId: string, plan: SubscriptionPlanId, email?: string) {
     try {
-      const safeId = normalizeUserIdKey(userId);
-      const engine = getBotEngine(safeId);
-      if (engine && engine.state?.config?.plan !== plan) {
-        engine.setPlan(plan);
-        engine.saveConfigToFile();
+      const tenantIds = this.getAllTenantIdsForRecord({ userId, email });
+      if (tenantIds.length === 0) {
+        tenantIds.push(normalizeUserIdKey(userId, email));
       }
-      if (plan === 'business') {
-        const bizEngine = getBotEngine(`${safeId}__business`);
-        if (bizEngine && bizEngine.state?.config?.plan !== 'business') {
-          bizEngine.setPlan('business');
-          bizEngine.saveConfigToFile();
+      for (const safeId of tenantIds) {
+        const engine = getBotEngine(safeId);
+        if (engine && engine.state?.config?.plan !== plan) {
+          engine.setPlan(plan);
+          engine.saveConfigToFile();
         }
-      } else {
-        const bizEngine = getBotEngine(`${safeId}__business`);
-        if (bizEngine && bizEngine.state?.config?.plan === 'business' && plan === 'mini') {
-          // Downgrade non-admin expired business tenant engine safely
-          bizEngine.setPlan('mini');
-          bizEngine.saveConfigToFile();
+        const bizId = `${safeId}__business`;
+        const bizDir = path.resolve(process.cwd(), 'data', 'sessions', bizId);
+        if (plan === 'business') {
+          const bizEngine = getBotEngine(bizId);
+          if (bizEngine && bizEngine.state?.config?.plan !== 'business') {
+            bizEngine.setPlan('business');
+            bizEngine.saveConfigToFile();
+          }
+        } else if (fs.existsSync(bizDir)) {
+          const bizEngine = getBotEngine(bizId);
+          if (bizEngine && bizEngine.state?.config?.plan === 'business') {
+            bizEngine.setPlan('mini');
+            bizEngine.saveConfigToFile();
+          }
         }
       }
     } catch (err) {
@@ -323,10 +425,16 @@ class SubscriptionService {
   private evaluateSingleRecord(rec: UserSubscriptionRecord): boolean {
     let dirty = false;
     const nowMs = Date.now();
+    const isAdminRec = Boolean(rec.email && isAuthorizedAdminEmail(rec.email));
 
-    if (rec.plan !== 'mini' && rec.expiresAt) {
-      const expMs = Date.parse(rec.expiresAt);
-      if (!Number.isNaN(expMs) && expMs <= nowMs) {
+    if (rec.plan !== 'mini') {
+      const expMs = rec.expiresAt ? Date.parse(rec.expiresAt) : NaN;
+      const missingOrExpired =
+        rec.status !== 'ACTIVE' ||
+        (!isAdminRec && (Number.isNaN(expMs) || expMs <= nowMs)) ||
+        (isAdminRec && !Number.isNaN(expMs) && expMs <= nowMs);
+
+      if (missingOrExpired) {
         const oldPlan = rec.plan;
         rec.plan = 'mini';
         rec.status = 'EXPIRED';
@@ -346,18 +454,18 @@ class SubscriptionService {
           const cust = adminStore.getCustomer(rec.userId) || adminStore.getCustomer(rec.email);
           if (cust) {
             cust.plan = 'mini';
-            cust.planExpiresAt = rec.expiresAt;
+            cust.planExpiresAt = rec.expiresAt || new Date(nowMs).toISOString();
             adminStore.saveDatabase(adminStore.db);
           }
           adminStore.addAuditLog(
             'system',
             'SUBSCRIPTION_EXPIRED_DOWNGRADE',
-            `Auto-downgraded ${rec.email} from ${oldPlan.toUpperCase()} to MINI after expiry (${rec.expiresAt})`,
+            `Auto-downgraded ${rec.email} from ${oldPlan.toUpperCase()} to MINI after expiry (${rec.expiresAt || 'no-expiry'})`,
             rec.userId
           );
         } catch {}
 
-        this.syncBotTierForUser(rec.userId, 'mini');
+        this.syncBotTierForUser(rec.userId, 'mini', rec.email);
       } else if (!Number.isNaN(expMs) && expMs > nowMs) {
         const daysRemaining = Math.ceil((expMs - nowMs) / DAY_MS);
         const milestones = [7, 3, 1];
@@ -837,7 +945,7 @@ class SubscriptionService {
       );
     } catch {}
 
-    this.syncBotTierForUser(rec.userId, req.packageId);
+    this.syncBotTierForUser(rec.userId, req.packageId, rec.email);
     this.saveDb();
 
     return {
@@ -1006,7 +1114,7 @@ class SubscriptionService {
     rec.expiresAt = new Date().toISOString();
     rec.downgradedAt = new Date().toISOString();
     rec.updatedAt = new Date().toISOString();
-    this.syncBotTierForUser(rec.userId, 'mini');
+    this.syncBotTierForUser(rec.userId, 'mini', rec.email);
     try {
       const cust = adminStore.getCustomer(rec.userId) || adminStore.getCustomer(rec.email);
       if (cust) {
@@ -1021,6 +1129,62 @@ class SubscriptionService {
         rec.userId
       );
     } catch {}
+    this.saveDb();
+    return this.formatSubscriptionSummary(rec);
+  }
+
+  public activateLegacyPlanWith30Days(
+    userId: string,
+    email: string,
+    username: string,
+    packageId: PaidPackageId,
+    adminEmail: string,
+    refId: string
+  ) {
+    const rec = this.ensureRecord(userId, email, username);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const currentExpMs = rec.expiresAt ? Date.parse(rec.expiresAt) : 0;
+    const isExtendingSameTier =
+      rec.plan === packageId &&
+      rec.status === 'ACTIVE' &&
+      !Number.isNaN(currentExpMs) &&
+      currentExpMs > nowMs;
+    const baseStartMs = isExtendingSameTier ? currentExpMs : nowMs;
+    const expiresAtIso = new Date(baseStartMs + THIRTY_DAYS_MS).toISOString();
+
+    rec.plan = packageId;
+    rec.status = 'ACTIVE';
+    rec.activatedAt = isExtendingSameTier && rec.activatedAt ? rec.activatedAt : nowIso;
+    rec.expiresAt = expiresAtIso;
+    rec.downgradedAt = null;
+    rec.paymentReference = refId;
+    rec.remindedMilestones = [];
+    rec.updatedAt = nowIso;
+
+    this.pushNotification({
+      userId: rec.userId,
+      email: rec.email,
+      title: `${packageId.toUpperCase()} Package Activated (30 Days)`,
+      message: `Approved ${refId}. Your ${packageId.toUpperCase()} plan is active until ${new Date(expiresAtIso).toLocaleDateString()} and will auto-lock after 30 days.`,
+      type: 'success',
+    });
+
+    try {
+      const cust = adminStore.syncCustomer(rec.userId, rec.email, rec.username, packageId);
+      cust.plan = packageId;
+      cust.planActivatedAt = rec.activatedAt;
+      cust.planExpiresAt = expiresAtIso;
+      adminStore.saveDatabase(adminStore.db);
+      adminStore.addAuditLog(
+        adminEmail,
+        'LEGACY_PLAN_ACTIVATED_30D',
+        `Activated ${packageId.toUpperCase()} for ${rec.email} for 30 days until ${expiresAtIso} (${refId})`,
+        rec.userId
+      );
+    } catch {}
+
+    this.syncBotTierForUser(rec.userId, packageId, rec.email);
     this.saveDb();
     return this.formatSubscriptionSummary(rec);
   }

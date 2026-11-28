@@ -46,6 +46,7 @@ import {
 } from './businessStore';
 import {
   getDripClientStatus,
+  refreshLiveDripClientBalance,
   syncDripClientProductsToStore,
 } from './dripClientService';
 import {
@@ -191,6 +192,14 @@ async function startServer() {
         currentPlan: tier,
         message: 'Active BUSINESS subscription required. Submit manual bank transfer and wait for admin approval.',
       });
+    }
+    next();
+  };
+
+  const requireBusinessIfBusinessTenant = (req: Request, res: Response, next: () => void) => {
+    const scopedId = resolveScopedUserId(req, 'primary');
+    if (scopedId.endsWith('__business')) {
+      return requireBusinessTier(req, res, next);
     }
     next();
   };
@@ -562,11 +571,19 @@ async function startServer() {
   // Get live Bot State and metrics (isolated per customer, server-enforced subscription tier)
   app.get('/api/bot/status', requireAuthenticatedUser, (req: Request, res: Response) => {
     try {
+      const scopedId = resolveScopedUserId(req, 'primary');
       const engine = getEngineForReq(req);
       const effectiveTier = getEffectiveCallerTier(req);
       const currentPlan = (engine.state?.config?.plan || 'mini') as SubscriptionPlanId;
-      if (TIER_RANK[currentPlan] > TIER_RANK[effectiveTier]) {
+      if (scopedId.endsWith('__business')) {
+        const targetBizPlan: SubscriptionPlanId = effectiveTier === 'business' ? 'business' : 'mini';
+        if (currentPlan !== targetBizPlan) {
+          engine.setPlan(targetBizPlan);
+        }
+      } else if (TIER_RANK[currentPlan] > TIER_RANK[effectiveTier]) {
         engine.setPlan(effectiveTier);
+      } else if (currentPlan === 'mini' && (engine.state?.config?.antiLink || engine.state?.config?.antiSpam)) {
+        engine.setPlan('mini');
       }
       const state = engine.getState();
       res.json({
@@ -593,7 +610,7 @@ async function startServer() {
   });
 
   // Start Bot instance (isolated per customer)
-  app.post('/api/bot/start', requireAuthenticatedUser, async (req: Request, res: Response) => {
+  app.post('/api/bot/start', requireAuthenticatedUser, requireBusinessIfBusinessTenant, async (req: Request, res: Response) => {
     try {
       const { phoneNumber } = req.body || {};
       const cleanPhone = phoneNumber ? normalizeWhatsAppNumber(phoneNumber) : undefined;
@@ -621,7 +638,7 @@ async function startServer() {
   });
 
   // Restart Bot instance (isolated per customer)
-  app.post('/api/bot/restart', requireAuthenticatedUser, async (req: Request, res: Response) => {
+  app.post('/api/bot/restart', requireAuthenticatedUser, requireBusinessIfBusinessTenant, async (req: Request, res: Response) => {
     try {
       const engine = getEngineForReq(req);
       const result = await engine.restart();
@@ -632,7 +649,7 @@ async function startServer() {
   });
 
   // Request WhatsApp Pairing Code for phone number (isolated per customer)
-  app.post(['/api/bot/pair/code', '/api/bot/pair'], requireAuthenticatedUser, async (req: Request, res: Response) => {
+  app.post(['/api/bot/pair/code', '/api/bot/pair'], requireAuthenticatedUser, requireBusinessIfBusinessTenant, async (req: Request, res: Response) => {
     try {
       const { phoneNumber } = req.body;
       if (!phoneNumber) {
@@ -656,7 +673,7 @@ async function startServer() {
   });
 
   // Request QR Code pairing mode (isolated per customer)
-  app.post('/api/bot/pair/qr', requireAuthenticatedUser, async (req: Request, res: Response) => {
+  app.post('/api/bot/pair/qr', requireAuthenticatedUser, requireBusinessIfBusinessTenant, async (req: Request, res: Response) => {
     try {
       const { forceNew } = req.body || {};
       const engine = getEngineForReq(req);
@@ -731,7 +748,7 @@ async function startServer() {
   });
 
   // Sync WhatsApp Bot Profile Picture to Brand Logo (isolated per customer)
-  app.post('/api/bot/sync-profile-pic', requireAuthenticatedUser, async (req: Request, res: Response) => {
+  app.post('/api/bot/sync-profile-pic', requireAuthenticatedUser, requireBusinessIfBusinessTenant, async (req: Request, res: Response) => {
     try {
       const { logoUrl } = req.body || {};
       const engine = getEngineForReq(req);
@@ -754,7 +771,7 @@ async function startServer() {
   });
 
   // Get Bot Configuration (isolated per customer)
-  app.get('/api/bot/config', requireAuthenticatedUser, (req: Request, res: Response) => {
+  app.get('/api/bot/config', requireAuthenticatedUser, requireBusinessIfBusinessTenant, (req: Request, res: Response) => {
     try {
       const engine = getEngineForReq(req);
       const config = engine.getState().config;
@@ -765,7 +782,7 @@ async function startServer() {
   });
 
   // Update Bot Configuration (isolated per customer; strips client-supplied plan & gates paid flags)
-  app.post('/api/bot/config', requireAuthenticatedUser, (req: Request, res: Response) => {
+  app.post('/api/bot/config', requireAuthenticatedUser, requireBusinessIfBusinessTenant, (req: Request, res: Response) => {
     try {
       const engine = getEngineForReq(req);
       const effectiveTier = getEffectiveCallerTier(req);
@@ -941,11 +958,25 @@ async function startServer() {
     }
   });
 
-  app.get('/api/business-store/dripclient/status', requireMasterGloryAdmin, (req: Request, res: Response) => {
+  app.get('/api/business-store/dripclient/status', requireMasterGloryAdmin, async (req: Request, res: Response) => {
     try {
       const tenantId = getBizStoreTenantId(req);
+      if (req.query.live === '1' || req.query.live === 'true') {
+        try {
+          const refreshed = await refreshLiveDripClientBalance(tenantId);
+          return res.json({ success: true, live: refreshed.live, status: refreshed.status });
+        } catch (liveErr: any) {
+          const fallbackStatus = getDripClientStatus(tenantId);
+          return res.json({
+            success: true,
+            live: false,
+            liveError: liveErr?.message || 'Failed to fetch live DripClient balance',
+            status: fallbackStatus,
+          });
+        }
+      }
       const status = getDripClientStatus(tenantId);
-      res.json({ success: true, status });
+      res.json({ success: true, live: false, status });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err?.message || 'Failed to read DripClient status' });
     }
@@ -2391,6 +2422,20 @@ async function startServer() {
       const result = adminStore.fulfillPurchaseRequest(requestId, action, adminEmail, adminNote);
       if (!result.success) {
         return res.status(400).json(result);
+      }
+      if (
+        action === 'APPROVE' &&
+        result.request?.itemType === 'plan' &&
+        (result.request?.planId === 'pro' || result.request?.planId === 'business')
+      ) {
+        subscriptionService.activateLegacyPlanWith30Days(
+          result.customer?.id || result.request.customerId,
+          result.customer?.email || result.request.customerEmail,
+          result.customer?.username || result.request.customerName,
+          result.request.planId,
+          adminEmail,
+          result.request.referenceId || requestId
+        );
       }
       res.json(result);
     } catch (err: any) {

@@ -512,6 +512,7 @@ class AdminStore {
     } else if (req.itemType === "plan" && req.planId) {
       cust.plan = req.planId;
       cust.planActivatedAt = new Date().toISOString();
+      cust.planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     }
     req.status = "FULFILLED";
     req.updatedAt = new Date().toISOString();

@@ -196,7 +196,11 @@ export const DeployBotModal: React.FC = () => {
               <Coins className="w-4 h-4 text-emerald-400" />
               <span className="text-slate-300">Deployment Cost:</span>
               <span className="font-mono font-bold text-white">
-                {user.plan === 'pro' ? 'FREE (Pro Plan)' : `${selectedTemplate.costCoins} Coins`}
+                {user.plan === 'business'
+                  ? 'FREE (Business Plan)'
+                  : user.plan === 'pro'
+                  ? 'FREE (Pro Plan)'
+                  : `${selectedTemplate.costCoins} Coins`}
               </span>
             </div>
 

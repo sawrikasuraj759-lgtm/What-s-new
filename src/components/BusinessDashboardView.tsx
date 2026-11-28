@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Smartphone,
   Store,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
@@ -68,6 +69,17 @@ export const BusinessDashboardView: React.FC = () => {
   const [loadingMetrics, setLoadingMetrics] = useState(false);
   const [sendingApk, setSendingApk] = useState(false);
   const [sendingKey, setSendingKey] = useState(false);
+  const [dripLiveStatus, setDripLiveStatus] = useState<{
+    configured: boolean;
+    lastBalance: string | null;
+    lastCurrency: string;
+    lastAccountName: string | null;
+    lastAccountEmail: string | null;
+    lastProductCount: number | null;
+    lastVariantCount: number | null;
+    lastBalanceCheckedAt: string | null;
+  } | null>(null);
+  const [refreshingDrip, setRefreshingDrip] = useState(false);
 
   const businessBotUserId = `${effectiveUserId || 'primary'}__business`;
   const hasBusinessAccess = isAdmin || user.plan === 'business';
@@ -90,13 +102,16 @@ export const BusinessDashboardView: React.FC = () => {
         'x-user-id': businessBotUserId,
       });
 
-      const [storeRes, payRes, autoRes, statusRes] = await Promise.all([
+      const [storeRes, payRes, autoRes, statusRes, dripRes] = await Promise.all([
         fetch('/api/business-store', { headers }).catch(() => null),
         fetch('/api/business/pay/status', { headers }).catch(() => null),
         isMasterGloryAdmin
           ? fetch('/api/auto-orders/dashboard', { headers }).catch(() => null)
           : Promise.resolve(null),
         fetch('/api/bot/status', { headers }).catch(() => null),
+        isMasterGloryAdmin
+          ? fetch('/api/business-store/dripclient/status?live=1', { headers }).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       let storeOrdersCount = 0;
@@ -134,6 +149,15 @@ export const BusinessDashboardView: React.FC = () => {
         businessBotNumber = d?.data?.pairedNumber || null;
       }
 
+      if (isMasterGloryAdmin && dripRes && dripRes.ok) {
+        const d = await dripRes.json();
+        if (d?.success && d?.status) {
+          setDripLiveStatus(d.status);
+        }
+      } else if (!isMasterGloryAdmin) {
+        setDripLiveStatus(null);
+      }
+
       setMetrics({
         storeOrdersCount,
         storeRevenueLkr,
@@ -146,6 +170,32 @@ export const BusinessDashboardView: React.FC = () => {
       setLoadingMetrics(false);
     }
   }, [hasBusinessAccess, businessBotUserId, isMasterGloryAdmin]);
+
+  const handleRefreshDripOverview = async () => {
+    if (!isMasterGloryAdmin || refreshingDrip) return;
+    soundFX.playClick();
+    setRefreshingDrip(true);
+    try {
+      const res = await fetch('/api/business-store/dripclient/status?live=1', {
+        headers: withAuthHeaders({ 'x-user-id': businessBotUserId }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d?.success && d?.status) {
+          setDripLiveStatus(d.status);
+          soundFX.playSuccess();
+          addToast(
+            `DripClient Live Balance: $${d.status.lastBalance ?? '0.00'} ${d.status.lastCurrency || 'USD'}`,
+            'success'
+          );
+        }
+      }
+    } catch {
+      addToast('Failed to refresh DripClient balance', 'error');
+    } finally {
+      setRefreshingDrip(false);
+    }
+  };
 
   useEffect(() => {
     void loadExecutiveMetrics();
@@ -420,6 +470,66 @@ export const BusinessDashboardView: React.FC = () => {
                   >
                     Renew BUSINESS
                   </button>
+                </div>
+              )}
+
+              {isMasterGloryAdmin && dripLiveStatus?.configured && (
+                <div className="rounded-2xl border border-emerald-500/35 bg-[#0A1016] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
+                      <Wallet className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>DripClient Official Live Balance</span>
+                    </div>
+                    <div className="flex items-baseline gap-3 flex-wrap">
+                      <span className="text-4xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight text-emerald-400">
+                        ${dripLiveStatus.lastBalance ?? '0.00'}
+                      </span>
+                      <span className="text-base font-bold font-mono text-emerald-300/80">
+                        {dripLiveStatus.lastCurrency || 'USD'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400 font-mono tabular-nums">
+                      <span className="font-sans font-medium text-slate-200">
+                        {dripLiveStatus.lastAccountName || 'Sawrika Suraj'}
+                      </span>
+                      {dripLiveStatus.lastAccountEmail && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{dripLiveStatus.lastAccountEmail}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>{dripLiveStatus.lastProductCount ?? 45} Panels</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{dripLiveStatus.lastVariantCount ?? 205} Day Plans</span>
+                      {dripLiveStatus.lastBalanceCheckedAt && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Updated {new Date(dripLiveStatus.lastBalanceCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleRefreshDripOverview}
+                      disabled={refreshingDrip}
+                      className="px-4 py-2.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingDrip ? 'animate-spin' : ''}`} />
+                      <span>{refreshingDrip ? 'Refreshing...' : 'Refresh Balance'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNavSection('store')}
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#FBBF24] text-[#050507] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Open Panels Store
+                    </button>
+                  </div>
                 </div>
               )}
 

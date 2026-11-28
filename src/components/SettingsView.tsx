@@ -38,7 +38,14 @@ export const SettingsView: React.FC = () => {
     changePlan,
     addToast,
     effectiveUserId,
+    isAdmin,
+    subscriptionSummary,
+    navigateToSubscription,
   } = useApp();
+
+  const isProUnlocked = isAdmin || user.plan === 'pro' || user.plan === 'business';
+  const isBusinessUnlocked = isAdmin || user.plan === 'business';
+  const daysRemaining = subscriptionSummary?.daysRemaining ?? 30;
 
   const [isEditingUsername, setIsEditingUsername] = useState(false);
   const [newUsername, setNewUsername] = useState(user.username);
@@ -336,15 +343,21 @@ export const SettingsView: React.FC = () => {
 
           {/* Plan & Tier Management */}
           <div className="p-3.5 rounded-2xl bg-[#15202c] border border-cyan-500/30 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-semibold text-slate-200">Active Tier & Container Quota</div>
+                <div className="text-xs font-semibold text-slate-200">Active Tier &amp; 30-Day Subscription</div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  Your WhatsApp bot engine runs on this plan level.
+                  {user.plan === 'mini'
+                    ? subscriptionSummary?.status === 'EXPIRED'
+                      ? 'Your 30-day plan expired and locked back to MINI.'
+                      : 'PRO & BUSINESS unlock for 30 days after purchase & approval.'
+                    : `Unlocked for ${daysRemaining} more day${daysRemaining === 1 ? '' : 's'} (auto-locks to MINI on expiry).`}
                 </div>
               </div>
-              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
-                user.plan === 'pro'
+              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase shrink-0 ${
+                user.plan === 'business'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : user.plan === 'pro'
                   ? 'bg-gradient-to-r from-cyan-500/20 to-blue-500/20 text-cyan-300 border border-cyan-500/40'
                   : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
               }`}>
@@ -352,26 +365,41 @@ export const SettingsView: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex items-center gap-2 pt-1">
+            <div className="grid grid-cols-3 gap-2 pt-1">
               <button
+                type="button"
                 onClick={() => changePlan('mini')}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all ${
+                className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
                   user.plan === 'mini'
                     ? 'bg-emerald-500/25 border border-emerald-500/50 text-emerald-300'
                     : 'bg-[#182635] text-slate-400 hover:text-white'
                 }`}
               >
-                MINI (1 Slot)
+                MINI (1)
               </button>
               <button
-                onClick={() => changePlan('pro')}
-                className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all ${
+                type="button"
+                onClick={() => (isProUnlocked ? changePlan('pro') : navigateToSubscription('pro'))}
+                className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                   user.plan === 'pro'
                     ? 'bg-gradient-to-r from-cyan-500 to-blue-500 text-slate-950 font-black shadow-md'
                     : 'bg-[#182635] text-slate-400 hover:text-white'
                 }`}
               >
-                PRO (5 Slots)
+                {!isProUnlocked && <Lock className="w-3 h-3 text-cyan-400" />}
+                <span>PRO (5)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => (isBusinessUnlocked ? changePlan('business') : navigateToSubscription('business'))}
+                className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
+                  user.plan === 'business'
+                    ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black shadow-md'
+                    : 'bg-[#182635] text-slate-400 hover:text-white'
+                }`}
+              >
+                {!isBusinessUnlocked && <Lock className="w-3 h-3 text-amber-400" />}
+                <span>BIZ (25)</span>
               </button>
             </div>
           </div>
@@ -623,8 +651,13 @@ export const SettingsView: React.FC = () => {
                 // 05 · BUSINESS BOT TOKEN
               </span>
             </div>
-            <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/40 text-[10px] font-mono font-bold text-cyan-300 uppercase tracking-wider">
-              {user.plan === 'business' ? 'BUSINESS VIP' : 'ACTIVE'}
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider inline-flex items-center gap-1 ${
+              isBusinessUnlocked
+                ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300'
+                : 'bg-slate-800 border border-slate-700 text-slate-400'
+            }`}>
+              {!isBusinessUnlocked && <Lock className="w-2.5 h-2.5" />}
+              <span>{isBusinessUnlocked ? 'BUSINESS VIP' : 'LOCKED'}</span>
             </span>
           </div>
           <h3 className="text-base font-bold text-white flex items-center gap-2">
@@ -636,54 +669,69 @@ export const SettingsView: React.FC = () => {
           </p>
         </div>
 
-        <form onSubmit={handleSaveBusinessToken} className="space-y-3 pt-1">
-          <div className="p-3.5 rounded-2xl bg-[#15202c] border border-[#223345] space-y-2">
-            <label className="block text-xs font-semibold text-slate-200">
-              Bot Token / Secret Key
-            </label>
-            <div className="relative">
-              <input
-                type={showToken ? 'text' : 'password'}
-                value={businessBotToken}
-                onChange={(e) => setBusinessBotToken(e.target.value)}
-                placeholder="YASHI_BIZ_TOKEN_xxxxxxxxxxxxxxxx"
-                className="w-full bg-[#0d141e] border border-[#253648] rounded-xl px-3.5 py-2.5 text-xs text-cyan-300 font-mono placeholder-slate-600 focus:outline-none focus:border-cyan-500 pr-10"
-              />
-              <button
-                type="button"
-                onClick={() => setShowToken(!showToken)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
-              >
-                {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+        {!isBusinessUnlocked ? (
+          <div className="p-4 rounded-2xl bg-[#15202c] border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-300 leading-relaxed">
+              <span className="font-bold text-amber-300">BUSINESS Plan Required:</span> Purchase the BUSINESS tier to unlock Business Bot credentials for 30 days.
             </div>
-            <div className="text-[11px] text-slate-400 leading-relaxed">
-              Saved securely in your bot cloud engine. Used for Business API webhooks & external integrations.
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2">
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              type="submit"
-              disabled={isSavingToken}
-              className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition-all disabled:opacity-50"
+            <button
+              type="button"
+              onClick={() => navigateToSubscription('business')}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs uppercase tracking-wider shrink-0 cursor-pointer"
             >
-              {tokenSaved ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-slate-950 font-black" />
-                  <span>Saved!</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isSavingToken ? 'Saving...' : 'Save Token'}</span>
-                </>
-              )}
-            </motion.button>
+              Unlock BUSINESS
+            </button>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleSaveBusinessToken} className="space-y-3 pt-1">
+            <div className="p-3.5 rounded-2xl bg-[#15202c] border border-[#223345] space-y-2">
+              <label className="block text-xs font-semibold text-slate-200">
+                Bot Token / Secret Key
+              </label>
+              <div className="relative">
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  value={businessBotToken}
+                  onChange={(e) => setBusinessBotToken(e.target.value)}
+                  placeholder="YASHI_BIZ_TOKEN_xxxxxxxxxxxxxxxx"
+                  className="w-full bg-[#0d141e] border border-[#253648] rounded-xl px-3.5 py-2.5 text-xs text-cyan-300 font-mono placeholder-slate-600 focus:outline-none focus:border-cyan-500 pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken(!showToken)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                >
+                  {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-400 leading-relaxed">
+                Saved securely in your bot cloud engine. Used for Business API webhooks &amp; external integrations.
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                type="submit"
+                disabled={isSavingToken}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition-all disabled:opacity-50"
+              >
+                {tokenSaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-slate-950 font-black" />
+                    <span>Saved!</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSavingToken ? 'Saving...' : 'Save Token'}</span>
+                  </>
+                )}
+              </motion.button>
+            </div>
+          </form>
+        )}
       </motion.div>
 
       {/* Section 06: Security */}

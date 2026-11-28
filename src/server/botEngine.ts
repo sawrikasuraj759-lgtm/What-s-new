@@ -85,7 +85,15 @@ import {
   videoToSticker,
   retagStickerExif,
 } from "./stickerService";
-var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,"name",{value,configurable:true});import makeWASocket,{DisconnectReason,useMultiFileAuthState,fetchLatestBaileysVersion,Browsers,makeCacheableSignalKeyStore,downloadMediaMessage,proto,generateWAMessageFromContent,getDevice,Button,ButtonV2,ButtonV3,Carousel,Poll,AIRich,NativeFlow,parseInteractiveReply}from"@kaels/casileys";import pino from"pino";import QRCode from"qrcode";import fs from"fs";import path from"path";import{askGemini,analyzeAudioWithGemini,transcribeAudioWithGemini,translateAudioWithGemini,analyzeVideoWithGemini,generateCVWithGemini,chatAsYashiHallsAI,ChatMemoryItem}from"./geminiService";import{resolveSongAudio,searchYoutubeVideo,previewSongInfo}from"./audioService";import{resolveSearchImage}from"./imageService";import{adminStore}from"./adminStore";import{getWhatsAppVoiceBuffer}from"./voiceService";import{normalizeWhatsAppNumber}from"../utils/phone";import{resolveMediaFire}from"./mediafireService";import{resolveVideo,extractMediaQualityFlag,previewMediaForCard}from"./videoService";import{searchMovies,formatMovieCard,searchFilmSets,formatFilmSetCard,extractMovieQualityFlag,downloadMovieFileWithFallback,searchAndDownloadSubtitle,fetchPosterAsDataUri,formatBytesSize,cleanupStaleMovieTempFiles}from"./movieService";const BRAND_LOGO_URL="https://i.ibb.co/n2fYpDV/file-000000007c3c8210ae1b96d28b22c655.png";const WHATSAPP_CHANNEL_URL="https://whatsapp.com/channel/0029Vb927N4GJP8MS1yurM2Z";const OWNER_HOTLINE="0740712934";class BotEngine {
+var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,"name",{value,configurable:true});import makeWASocket,{DisconnectReason,useMultiFileAuthState,fetchLatestBaileysVersion,Browsers,makeCacheableSignalKeyStore,downloadMediaMessage,proto,generateWAMessageFromContent,getDevice,Button,ButtonV2,ButtonV3,Carousel,Poll,AIRich,NativeFlow,parseInteractiveReply}from"@kaels/casileys";import pino from"pino";import QRCode from"qrcode";import fs from"fs";import path from"path";import{askGemini,analyzeAudioWithGemini,transcribeAudioWithGemini,translateAudioWithGemini,analyzeVideoWithGemini,generateCVWithGemini,chatAsYashiHallsAI,ChatMemoryItem}from"./geminiService";import{resolveSongAudio,searchYoutubeVideo,previewSongInfo}from"./audioService";import{resolveSearchImage}from"./imageService";import{adminStore}from"./adminStore";import{getWhatsAppVoiceBuffer}from"./voiceService";import{normalizeWhatsAppNumber}from"../utils/phone";import{resolveMediaFire}from"./mediafireService";import{resolveVideo,extractMediaQualityFlag,previewMediaForCard}from"./videoService";import{searchMovies,formatMovieCard,searchFilmSets,formatFilmSetCard,extractMovieQualityFlag,downloadMovieFileWithFallback,searchAndDownloadSubtitle,fetchPosterAsDataUri,formatBytesSize,cleanupStaleMovieTempFiles}from"./movieService";const BRAND_LOGO_URL="https://i.ibb.co/n2fYpDV/file-000000007c3c8210ae1b96d28b22c655.png";const WHATSAPP_CHANNEL_URL="https://whatsapp.com/channel/0029Vb927N4GJP8MS1yurM2Z";const OWNER_HOTLINE="0740712934";
+
+export type EnginePlanId = "mini" | "pro" | "business";
+let subscriptionTierResolver: ((tenantId: string) => EnginePlanId | null) | null = null;
+export function registerSubscriptionTierResolver(fn: (tenantId: string) => EnginePlanId | null) {
+  subscriptionTierResolver = fn;
+}
+
+class BotEngine {
   sock: any;
   logs: any[];
   maxLogs: number;
@@ -277,10 +285,20 @@ var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,
       if (fs.existsSync(this.configFile)) {
         const raw = fs.readFileSync(this.configFile, "utf-8");
         const parsed = JSON.parse(raw);
-        const restoredPlan = parsed.plan === "business" ? "business" : parsed.plan === "pro" ? "pro" : "mini";
+        let restoredPlan: EnginePlanId = parsed.plan === "business" ? "business" : parsed.plan === "pro" ? "pro" : "mini";
+        const authPlan = this.resolveAuthoritativePlan();
+        if (authPlan) {
+          restoredPlan = authPlan;
+        }
         this.state.config = { ...this.state.config, ...parsed, plan: restoredPlan };
         this.setPlan(restoredPlan, false);
+        if (restoredPlan === "mini") {
+          this.state.config.antiLink = false;
+          this.state.config.antiSpam = false;
+        }
         this.addLog("INFO", `Loaded persisted bot settings: Plan=${restoredPlan.toUpperCase()}, AutoReply=${this.state.config.smartAutoReply ? "ON" : "OFF"}`);
+      } else {
+        this.syncWithAuthoritativeTier();
       }
     } catch {}
   }
@@ -447,6 +465,45 @@ var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,
     }
     return this.getState();
   }
+  resolveAuthoritativePlan(): EnginePlanId | null {
+    try {
+      if (subscriptionTierResolver) {
+        return subscriptionTierResolver(this.userId);
+      }
+    } catch {}
+    return null;
+  }
+  syncWithAuthoritativeTier(): EnginePlanId {
+    const current: EnginePlanId =
+      this.state?.config?.plan === "business"
+        ? "business"
+        : this.state?.config?.plan === "pro"
+          ? "pro"
+          : "mini";
+    const resolved = this.resolveAuthoritativePlan();
+    if (!resolved) return current;
+    const rank: Record<EnginePlanId, number> = { mini: 0, pro: 1, business: 2 };
+    const isBizTenant = Boolean(this.userId && this.userId.endsWith("__business"));
+    const target: EnginePlanId = isBizTenant
+      ? (resolved === "business" ? "business" : "mini")
+      : (rank[current] > rank[resolved] ? resolved : current === "mini" && resolved !== "mini" ? resolved : current);
+    if (target !== current) {
+      this.setPlan(target, true);
+    } else if (target === "mini" && (this.state.config.antiLink || this.state.config.antiSpam)) {
+      this.state.config.antiLink = false;
+      this.state.config.antiSpam = false;
+      this.saveConfigToFile();
+    }
+    return target;
+  }
+  isProUnlocked(): boolean {
+    const tier = this.syncWithAuthoritativeTier();
+    return tier === "pro" || tier === "business";
+  }
+  isBusinessUnlocked(): boolean {
+    const tier = this.syncWithAuthoritativeTier();
+    return tier === "business";
+  }
   async syncProfilePictureWithLogo(customLogoUrl) {
     if (!this.sock || !this.state.isOnline) {
       return { success: false, message: "WhatsApp bot must be online to update profile picture." };
@@ -474,15 +531,29 @@ var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,
   }
   updateConfig(newConfig: any) {
     const customBotName = newConfig.botName;
+    const authPlan = this.resolveAuthoritativePlan();
+    const rank: Record<EnginePlanId, number> = { mini: 0, pro: 1, business: 2 };
     if (newConfig.plan) {
-      this.setPlan(newConfig.plan);
+      let safeRequested: EnginePlanId =
+        newConfig.plan === "business" ? "business" : newConfig.plan === "pro" ? "pro" : "mini";
+      if (authPlan && rank[safeRequested] > rank[authPlan]) {
+        safeRequested = authPlan;
+      }
+      this.setPlan(safeRequested);
+    } else {
+      this.syncWithAuthoritativeTier();
     }
+    const { plan: _ignoredPlan, ...restConfig } = newConfig || {};
     this.state.config = {
       ...this.state.config,
-      ...newConfig,
+      ...restConfig,
       ...(customBotName ? { botName: customBotName } : {}),
       ...(newConfig.businessBotToken !== undefined ? { businessBotToken: newConfig.businessBotToken } : {})
     };
+    if (this.state.config.plan === "mini") {
+      this.state.config.antiLink = false;
+      this.state.config.antiSpam = false;
+    }
     this.saveConfigToFile();
     invalidateMasterMenuCache();
     this.addLog("INFO", `Configuration updated: Plan=${this.state.config.plan.toUpperCase()}, BotName="${this.state.config.botName}", Prefix="${this.state.config.prefix}"`);
@@ -530,6 +601,16 @@ var __defProp=Object.defineProperty;var __name=(target,value)=>__defProp(target,
   }
 
   async start(requestedPhone?: string | null) {
+    this.syncWithAuthoritativeTier();
+    if (this.userId && this.userId.endsWith("__business") && !this.isBusinessUnlocked()) {
+      this.isExplicitlyStopped = true;
+      this.addLog("WARN", "🔒 Dedicated Business Bot locked: active 30-day BUSINESS subscription required.");
+      return {
+        success: false,
+        code: "BUSINESS_TIER_REQUIRED",
+        message: "Dedicated Business Bot is locked. Activate or renew your 30-day BUSINESS plan in Subscription.",
+      };
+    }
     this.isExplicitlyStopped = false;
     this.reconnectAttempts = 0;
     if (this.isStarting) {
@@ -1728,6 +1809,23 @@ Type ".menu" to explore our services.
           msg.key.fromMe ||
           (ownerDigitsBiz.length >= 8 && senderDigitsBiz.includes(ownerDigitsBiz.slice(-9)))
         );
+        if (!this.isBusinessUnlocked()) {
+          this.addLog("WARN", `🔒 [BUSINESS BOT LOCKED] Blocked incoming Business Bot action from ${sender.split("@")[0]} (30-day BUSINESS plan inactive/expired).`);
+          if (isBizOwner && !isGroup) {
+            await this.reply(
+              jid,
+              msg,
+              `🔒 *YASHI HALLS BUSINESS PLAN LOCKED (EXPIRED)* 👑\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nඔබගේ දින 30 *BUSINESS* පැකේජය අවසන් වී ඇත (හෝ සක්‍රීය කර නොමැත).\n\n💼 Business Bot, Store Catalog, .panal සහ Auto-Orders නැවත Unlock කිරීමට Website Dashboard → *Subscription* වෙත ගොස් නැවත සක්‍රීය කරන්න.`
+            );
+          } else if (!isGroup && (isBizActionId || isPanalMenuCmd)) {
+            await this.reply(
+              jid,
+              msg,
+              `🔒 *Store Temporarily Unavailable*\nමෙම Business Store සේවාව දැනට අක්‍රීය කර ඇත. කරුණාකර පසුව උත්සාහ කරන්න.`
+            );
+          }
+          return;
+        }
         await this.handleBusinessBotMessage(jid, msg, rawExtractedText, isGroup, isBizOwner);
         return;
       } else {
@@ -1958,7 +2056,7 @@ Type ".menu" to explore our services.
 
     const isPrivateMode = this.state.config.mode === "private";
 
-    if (isGroup && this.state.config.antiLink && !msg.key.fromMe) {
+    if (isGroup && this.state.config.antiLink && this.isProUnlocked() && !msg.key.fromMe) {
       const hasLink = /(https?:\/\/[^\s]+|chat\.whatsapp\.com\/[^\s]+|wa\.me\/[^\s]+|bit\.ly\/[^\s]+|t\.me\/[^\s]+)/gi.test(text);
       if (hasLink && !isOwner) {
         this.addLog("WARN", `[ANTI-LINK] Unauthorized link detected from ${sender.split("@")[0]} in ${jid}`);
@@ -2272,6 +2370,7 @@ Type ".menu" to explore our services.
     }
 
     if (!text.startsWith(prefix)) return;
+    this.syncWithAuthoritativeTier();
     const [cmdWithPrefix, ...argsList] = text.split(/\s+/);
     const command = cmdWithPrefix.slice(prefix.length).toLowerCase();
     const args = argsList.join(" ");
@@ -2675,10 +2774,18 @@ Type ".menu" to explore our services.
           await this.cmdTagAll(jid, msg, isGroup, args);
           break;
         case "hidetag":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProHideTag(jid, msg, isGroup, args);
           break;
         case "kick":
         case "remove":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdGroupKick(jid, msg, isGroup, args);
           break;
         case "add":
@@ -2692,10 +2799,18 @@ Type ".menu" to explore our services.
           break;
         case "mute":
         case "close":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProMute(jid, msg, isGroup, true);
           break;
         case "unmute":
         case "open":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProMute(jid, msg, isGroup, false);
           break;
         case "link":
@@ -2731,21 +2846,45 @@ Type ".menu" to explore our services.
           await this.cmdGroupSetDesc(jid, msg, isGroup, args);
           break;
         case "warn":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProWarn(jid, msg, isGroup, args);
           break;
         case "warns":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProViewWarns(jid, msg, isGroup);
           break;
         case "resetwarn":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProResetWarn(jid, msg, isGroup, args);
           break;
         case "antilink":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProAntiLink(jid, msg, isOwner, isGroup, args);
           break;
         case "antispam":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProAntiSpam(jid, msg, isOwner, args);
           break;
-        case "welcome":
+        case "autowelcome":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProWelcome(jid, msg, isOwner, args);
           break;
         case "channelreact":
@@ -2884,42 +3023,90 @@ Type ".menu" to explore our services.
           await this.cmdInvoice(jid, msg, args);
           break;
         case "play":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProPlay(jid, msg, args);
           break;
         case "audio":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProAudio(jid, msg, args);
           break;
         case "ytsearch":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProYtSearch(jid, msg, args);
           break;
         case "lyrics":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProLyrics(jid, msg, args);
           break;
         case "translate":
         case "tr":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProTranslate(jid, msg, args);
           break;
         case "summarize":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProSummarize(jid, msg, args);
           break;
         case "write":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProWrite(jid, msg, args);
           break;
         case "code":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProCode(jid, msg, args);
           break;
         case "imagine":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProImagine(jid, msg, args);
           break;
         case "ocr":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProOcr(jid, msg, args);
           break;
         case "broadcast":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProBroadcast(jid, msg, isOwner, args);
           break;
         case "filter":
         case "meme":
         case "quote":
+          if (!this.isProUnlocked()) {
+            await this.sendProRequiredReply(jid, msg, command);
+            break;
+          }
           await this.cmdProImageTools(jid, msg, command, args);
           break;
         case "status": {
@@ -3240,25 +3427,24 @@ _World-Class WhatsApp Bot Architecture_
 \u26A1 *Channel:* ${WHATSAPP_CHANNEL_URL}
 \u{1F4DE} *Support:* ${OWNER_HOTLINE}
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
-_POWERED BY YASHI HALLS_`},{quoted:quotedMsg});return true}catch(err){this.addLog("WARN",`WhatsApp Logo image send failed: ${err?.message||err}. Fallback to text header.`);return false}}async sendProRequiredReply(jid,quotedMsg,command){const p=this.state.config.prefix;const text=`
-\u{1F48E} *YASHI HALLS PRO / BUSINESS REQUIRED* \u{1F48E}
-\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
-The command *${p}${command}* is exclusively available on *PRO* and *BUSINESS* tiers.
+_POWERED BY YASHI HALLS_`},{quoted:quotedMsg});return true}catch(err){this.addLog("WARN",`WhatsApp Logo image send failed: ${err?.message||err}. Fallback to text header.`);return false}}async sendProRequiredReply(jid,quotedMsg,command){const p=this.state.config.prefix;const activeLabel=(this.state.config.plan||"mini").toUpperCase();const text=`
+💎 *YASHI HALLS PRO / BUSINESS REQUIRED (30-DAY PLAN)* 💎
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+🔒 *${p}${command}* විධානය භාවිතා කළ හැක්කේ *PRO* හෝ *BUSINESS* පැකේජ සක්‍රීය කළ පරිශීලකයින්ට පමණි.
 
-\u26A1 *Current Active Plan:* MINI (Basic Free)
-\u{1F680} *PRO Includes (10 Coins):*
-\u2022 Unlimited Media (.song, .video, .play, .tiktok, .ig, .fb)
-\u2022 Advanced AI (.translate, .summarize, .write, .code, .imagine)
-\u2022 Group Security (.antilink, .antispam, .warn, .hidetag, .mute)
-\u2022 Up to 5 Bot Slots & 24/7 Multi-Session containers
+⚡ *Current Active Plan:* ${activeLabel} (Locked)
+🚀 *PRO Plan (30 Days Auto-Lock):*
+• Extended Media & AI (.play, .audio, .ytsearch, .lyrics)
+• PRO AI Suite (.translate, .summarize, .write, .code, .imagine, .ocr)
+• Group Security (.antilink, .antispam, .warn, .kick, .hidetag, .mute)
+• Up to 5 Bot Slots (Automatically locks after 30 days unless renewed)
 
-\u{1F451} *BUSINESS Includes (30 Coins / VIP):*
-\u2022 Up to 25 Bot Slots & Enterprise Multi-Agent Fleet
-\u2022 Dedicated High-Speed Node & Custom Branding
-\u2022 Auto Broadcasts & 24/7 VIP SLA Support
+👑 *BUSINESS Plan (30 Days Auto-Lock):*
+• Everything in PRO + Dedicated Business WhatsApp Bot
+• Automated Store Catalog (.panal), Pay APK & 25 Bot Slots
 
-\u{1F449} *Upgrade in Dashboard or Contact Us:*
-\u26A1 *Channel:* ${WHATSAPP_CHANNEL_URL}
+👉 *Dashboard → Subscription වෙතින් පැකේජය Buy/Renew කරන්න:*
+⚡ *Channel:* ${WHATSAPP_CHANNEL_URL}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 _POWERED BY YASHI HALLS_
 `.trim();
@@ -5459,8 +5645,11 @@ ${commandLines}
       if (typeof updates.voiceAutoReplyEnabled === 'boolean') {
         safeUpdates.voiceAutoReplyEnabled = updates.voiceAutoReplyEnabled;
       }
-      if (typeof updates.antiLink === 'boolean') {
+      if (typeof updates.antiLink === 'boolean' && this.isProUnlocked()) {
         safeUpdates.antiLink = updates.antiLink;
+      }
+      if (typeof updates.antiSpam === 'boolean' && this.isProUnlocked()) {
+        safeUpdates.antiSpam = updates.antiSpam;
       }
       if (typeof updates.channelAutoReact === 'boolean') {
         safeUpdates.channelAutoReact = updates.channelAutoReact;
@@ -7622,7 +7811,7 @@ ${query}`;const res=await askGemini(prompt);await this.reply(jid,msg,`\u{1F4BB} 
 ${res.text}`)}async cmdProImagine(jid,msg,prompt){if(!prompt){await this.reply(jid,msg,`\u{1F3A8} *YASHI HALLS PRO Concept Studio*
 Please describe the image concept you want to imagine.`);return}this.state.quotas.aiRequestsUsed++;const res=await askGemini(`Generate a vivid, photorealistic prompt description and visual aesthetic analysis for: "${prompt}". Include camera specs, lighting, and palette.`);await this.reply(jid,msg,`\u{1F3A8} *CONCEPT ART SPECS:*
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
-${res.text}`)}async cmdProOcr(jid,msg,description){await this.reply(jid,msg,`\u{1F50D} *[PRO OCR ENGINE]* Text recognition worker active. Reply to any image with *${this.state.config.prefix}ocr* to extract text automatically.`)}async cmdProAntiLink(jid,msg,isOwner,isGroup,state){if(!isGroup){await this.reply(jid,msg,"❌ Anti-Link can only be toggled inside a WhatsApp Group.");return}if(!isOwner){await this.reply(jid,msg,"❌ Only the bot owner can configure security features.");return}let enable:boolean;const lower=(state||"").toLowerCase().trim();if(lower==="on"||lower==="true"||lower==="enable"||lower==="kick"||lower==="1"){enable=true}else if(lower==="off"||lower==="false"||lower==="disable"||lower==="0"){enable=false}else{enable=!this.state.config.antiLink}this.updateConfig({antiLink:enable});this.addLog("INFO",`Anti-Link toggled to ${enable?"ENABLED (Kick Mode)":"DISABLED"}`);await this.reply(jid,msg,`🛡️ *ANTI-LINK SECURITY (ස්වයංක්‍රීය Link ඉවත් කිරීම)*: ${enable?"🟢 සක්‍රීයයි (ACTIVE - KICK MODE)":"🔴 අක්‍රීයයි (DISABLED)"}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${enable?"ගෘප් එකට අවසර නැති links දමන සාමාජිකයින්ගේ පණිවිඩය මකා දමා '3, 2, 1, Good byee! 👋' පවසා ක්ෂණිකව ගෘප් එකෙන් ඉවත් (Kick) කරනු ලැබේ.":"Link දැමීම සීමා නොකෙරේ."}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n_Type *${this.state.config.prefix}antilink on/off* to toggle._`)}async cmdProAntiSpam(jid,msg,isOwner,state){if(!isOwner){await this.reply(jid,msg,"\u274C Only the bot owner can toggle Anti-Spam.");return}const enable=state.toLowerCase()==="on"||state.toLowerCase()==="true";this.state.config.antiSpam=enable;this.addLog("INFO",`Anti-Spam set to ${enable?"ENABLED":"DISABLED"}`);await this.reply(jid,msg,`\u26A1 *ANTI-SPAM RATE DEFENSE:* ${enable?"\u{1F7E2} ACTIVE":"\u{1F534} DISABLED"}`)}async cmdProWarn(jid,msg,isGroup,args){if(!isGroup||!this.sock){await this.reply(jid,msg,"\u274C Warning command can only be used in groups.");return}const mentioned=msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];if(!mentioned){await this.reply(jid,msg,`\u26A0\uFE0F Mention the user to warn!
+${res.text}`)}async cmdProOcr(jid,msg,description){await this.reply(jid,msg,`\u{1F50D} *[PRO OCR ENGINE]* Text recognition worker active. Reply to any image with *${this.state.config.prefix}ocr* to extract text automatically.`)}async cmdProAntiLink(jid,msg,isOwner,isGroup,state){if(!isGroup){await this.reply(jid,msg,"❌ Anti-Link can only be toggled inside a WhatsApp Group.");return}if(!isOwner){await this.reply(jid,msg,"❌ Only the bot owner can configure security features.");return}let enable:boolean;const lower=(state||"").toLowerCase().trim();if(lower==="on"||lower==="true"||lower==="enable"||lower==="kick"||lower==="1"){enable=true}else if(lower==="off"||lower==="false"||lower==="disable"||lower==="0"){enable=false}else{enable=!this.state.config.antiLink}this.updateConfig({antiLink:enable});this.addLog("INFO",`Anti-Link toggled to ${enable?"ENABLED (Kick Mode)":"DISABLED"}`);await this.reply(jid,msg,`🛡️ *ANTI-LINK SECURITY (ස්වයංක්‍රීය Link ඉවත් කිරීම)*: ${enable?"🟢 සක්‍රීයයි (ACTIVE - KICK MODE)":"🔴 අක්‍රීයයි (DISABLED)"}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${enable?"ගෘප් එකට අවසර නැති links දමන සාමාජිකයින්ගේ පණිවිඩය මකා දමා '3, 2, 1, Good byee! 👋' පවසා ක්ෂණිකව ගෘප් එකෙන් ඉවත් (Kick) කරනු ලැබේ.":"Link දැමීම සීමා නොකෙරේ."}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n_Type *${this.state.config.prefix}antilink on/off* to toggle._`)}async cmdProAntiSpam(jid,msg,isOwner,state){if(!this.isProUnlocked()){await this.sendProRequiredReply(jid,msg,"antispam");return}if(!isOwner){await this.reply(jid,msg,"\u274C Only the bot owner can toggle Anti-Spam.");return}const lower=(state||"").toLowerCase().trim();const enable=lower==="on"||lower==="true"||lower==="enable"||lower==="1"?!0:lower==="off"||lower==="false"||lower==="disable"||lower==="0"?!1:!this.state.config.antiSpam;this.updateConfig({antiSpam:enable});this.addLog("INFO",`Anti-Spam set to ${enable?"ENABLED":"DISABLED"}`);await this.reply(jid,msg,`\u26A1 *ANTI-SPAM RATE DEFENSE:* ${enable?"\u{1F7E2} ACTIVE":"\u{1F534} DISABLED"}`)}async cmdProWarn(jid,msg,isGroup,args){if(!isGroup||!this.sock){await this.reply(jid,msg,"\u274C Warning command can only be used in groups.");return}const mentioned=msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];if(!mentioned){await this.reply(jid,msg,`\u26A0\uFE0F Mention the user to warn!
 _Example: ${this.state.config.prefix}warn @user_`);return}if(!this.groupWarnings.has(jid)){this.groupWarnings.set(jid,new Map)}const groupMap=this.groupWarnings.get(jid);const current=(groupMap.get(mentioned)||0)+1;groupMap.set(mentioned,current);if(current>=3){await this.reply(jid,msg,`\u{1F6A8} *MAXIMUM WARNINGS REACHED (3/3)!* \u{1F6AB}
 @${mentioned.split("@")[0]} has accumulated 3 warnings and will now be removed from the group.`);try{await this.sock.groupParticipantsUpdate(jid,[mentioned],"remove")}catch(err){await this.reply(jid,msg,`\u274C Could not kick: Ensure bot has Admin rights.`)}groupMap.delete(mentioned)}else{await this.sock.sendMessage(jid,{text:`\u26A0\uFE0F *WARNING ISSUED!* [${current}/3]
 @${mentioned.split("@")[0]}, please follow group rules. At 3 warnings, you will be kicked automatically.`,mentions:[mentioned]},{quoted:msg})}}async cmdProViewWarns(jid,msg,isGroup){if(!isGroup)return;const groupMap=this.groupWarnings.get(jid);if(!groupMap||groupMap.size===0){await this.reply(jid,msg,"\u{1F7E2} No members currently have warnings in this group.");return}let text="\u{1F4CB} *ACTIVE GROUP WARNINGS:*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n";for(const[user,count]of groupMap.entries()){text+=`\u2022 @${user.split("@")[0]}: *${count}/3* warnings
@@ -10327,6 +10516,11 @@ export async function autoBootAllRegisteredBots() {
 
     for (const uId of accountsToBoot) {
       const engine = getBotEngine(uId);
+      engine.syncWithAuthoritativeTier();
+      if (uId.endsWith("__business") && !engine.isBusinessUnlocked()) {
+        engine.addLog("INFO", `[AutoBoot] Skipped locked Business Bot session (${uId}) — requires active 30-day BUSINESS plan.`);
+        continue;
+      }
       if (!engine.hasExistingSession()) {
         adminStore.restoreSessionBackup(uId, engine.sessionDir);
         if (!engine.hasExistingSession() && uId === "primary") {

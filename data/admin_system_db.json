@@ -9,7 +9,7 @@
       "isSuspended": false,
       "botStatus": "online",
       "createdAt": "2026-09-17T23:16:47.029Z",
-      "lastActive": "2026-11-28T15:08:14.592Z",
+      "lastActive": "2026-11-28T15:34:36.533Z",
       "adminNote": "Master Administrator & Owner Account",
       "mediaUsed": 12,
       "aiUsed": 45,
@@ -107,6 +107,19 @@
       "botStatus": "none",
       "createdAt": "2026-11-28T15:04:58.118Z",
       "lastActive": "2026-11-28T15:06:09.724Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "other_user_123": {
+      "id": "other_user_123",
+      "email": "other@example.com",
+      "username": "Other",
+      "plan": "mini",
+      "coins": 5,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:34:37.539Z",
+      "lastActive": "2026-11-28T15:34:37.539Z",
       "mediaUsed": 0,
       "aiUsed": 0
     }

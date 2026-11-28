@@ -36,6 +36,7 @@ import {
   Download,
   KeyRound,
   Send,
+  Wallet,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../context/AppContext';
@@ -111,10 +112,11 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   embedded = false,
   initialSection,
 }) => {
-  const { effectiveUserId, setActiveTab, addToast, user, isAdmin, navigateToSubscription, authToken } = useApp();
+  const { effectiveUserId, setActiveTab, addToast, user, isAdmin, subscriptionSummary, navigateToSubscription, authToken } = useApp();
 
   // Completely isolated tenant ID for the separate Business Bot
   const businessBotUserId = `${effectiveUserId}__business`;
+  const isBusinessUnlocked = isAdmin || user.plan === 'business';
   const isMasterGloryAdmin = Boolean(
     user?.email && user.email.trim().toLowerCase() === 'sawrikasuraj759@gmail.com'
   );
@@ -254,6 +256,8 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     configured: boolean;
     maskedKey?: string;
     lastSyncedAt?: string | null;
+    lastBalanceCheckedAt?: string | null;
+    lastAccountEmail?: string | null;
     lastAccountName?: string | null;
     lastBalance?: string | null;
     lastCurrency?: string | null;
@@ -263,6 +267,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   const [dripApiKeyInput, setDripApiKeyInput] = useState('');
   const [showDripKeyInput, setShowDripKeyInput] = useState(false);
   const [isSyncingDrip, setIsSyncingDrip] = useState(false);
+  const [isRefreshingDripBalance, setIsRefreshingDripBalance] = useState(false);
 
   const configSyncedRef = useRef(false);
   const storeSyncedRef = useRef(false);
@@ -280,12 +285,12 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   );
 
   const fetchBusinessStore = useCallback(async () => {
-    if (!authToken) return;
+    if (!authToken || !isBusinessUnlocked) return;
     try {
       const [res, dripRes] = await Promise.all([
         fetch('/api/business-store', { headers: getBizHeaders() }),
         isMasterGloryAdmin
-          ? fetch('/api/business-store/dripclient/status', { headers: getBizHeaders() }).catch(() => null)
+          ? fetch('/api/business-store/dripclient/status?live=1', { headers: getBizHeaders() }).catch(() => null)
           : Promise.resolve(null),
       ]);
       if (res.ok) {
@@ -315,7 +320,40 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     } catch {
       // ignore
     }
-  }, [authToken, getBizHeaders, isMasterGloryAdmin]);
+  }, [authToken, getBizHeaders, isMasterGloryAdmin, isBusinessUnlocked]);
+
+  const handleRefreshDripBalance = useCallback(async (silent = false) => {
+    if (!isMasterGloryAdmin || !authToken) return;
+    setIsRefreshingDripBalance(true);
+    try {
+      const res = await fetch('/api/business-store/dripclient/status?live=1', {
+        headers: getBizHeaders(),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.status) {
+          setDripStatus(json.status);
+          if (!silent) {
+            if (json.live) {
+              soundFX.playSuccess();
+              addToast(
+                `DripClient Live Balance: $${json.status.lastBalance ?? '0.00'} ${json.status.lastCurrency || 'USD'}`,
+                'success'
+              );
+            } else if (json.liveError) {
+              addToast(json.liveError, 'error');
+            }
+          }
+        }
+      }
+    } catch {
+      if (!silent) {
+        addToast('Failed to refresh live DripClient balance', 'error');
+      }
+    } finally {
+      setIsRefreshingDripBalance(false);
+    }
+  }, [authToken, getBizHeaders, isMasterGloryAdmin, addToast]);
 
   const handleSyncDripClient = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -358,6 +396,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   };
 
   const refreshBusinessStatus = useCallback(async () => {
+    if (!authToken || !isBusinessUnlocked) return;
     try {
       const res = await fetch('/api/bot/status', {
         headers: getBizHeaders(),
@@ -392,9 +431,10 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     } catch {
       // ignore transient network errors
     }
-  }, [getBizHeaders, addToast]);
+  }, [authToken, isBusinessUnlocked, getBizHeaders, addToast]);
 
   const fetchBusinessLogs = useCallback(async () => {
+    if (!authToken || !isBusinessUnlocked) return;
     try {
       const res = await fetch('/api/bot/logs', {
         headers: getBizHeaders(),
@@ -408,7 +448,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     } catch {
       // ignore
     }
-  }, [getBizHeaders]);
+  }, [authToken, isBusinessUnlocked, getBizHeaders]);
 
   const fetchLiveFFGloryCredits = useCallback(async () => {
     if (!isMasterGloryAdmin) {
@@ -438,11 +478,18 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
 
   // Initial load + polling + sidebar pay & auto-orders deep-link listener
   useEffect(() => {
+    if (!isBusinessUnlocked) return;
     fetchBusinessStore();
     if (isMasterGloryAdmin) {
       fetchLiveFFGloryCredits();
     }
     const creditTimer = isMasterGloryAdmin ? setInterval(fetchLiveFFGloryCredits, 20000) : null;
+    const dripTimer =
+      isMasterGloryAdmin && sectionTab === 'store'
+        ? setInterval(() => {
+            void handleRefreshDripBalance(true);
+          }, 30000)
+        : null;
     const onOpenPay = () => {
       try {
         sessionStorage.removeItem('yashi_biz_initial_tab');
@@ -461,12 +508,14 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     window.addEventListener('yashi:open-biz-auto-orders', onOpenAutoOrders);
     return () => {
       if (creditTimer) clearInterval(creditTimer);
+      if (dripTimer) clearInterval(dripTimer);
       window.removeEventListener('yashi:open-biz-pay', onOpenPay);
       window.removeEventListener('yashi:open-biz-auto-orders', onOpenAutoOrders);
     };
-  }, [fetchBusinessStore, fetchLiveFFGloryCredits, isMasterGloryAdmin]);
+  }, [isBusinessUnlocked, fetchBusinessStore, fetchLiveFFGloryCredits, handleRefreshDripBalance, isMasterGloryAdmin, sectionTab]);
 
   useEffect(() => {
+    if (!isBusinessUnlocked) return;
     let cancelled = false;
     let inFlight = false;
 
@@ -487,7 +536,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
       cancelled = true;
       clearInterval(interval);
     };
-  }, [refreshBusinessStatus, fetchBusinessLogs]);
+  }, [isBusinessUnlocked, refreshBusinessStatus, fetchBusinessLogs]);
 
   const activePairCode = botState?.pairingCode || localPairCode;
 
@@ -509,6 +558,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
 
   const requestQrCode = useCallback(
     async (forceNew = false) => {
+      if (!authToken || !isBusinessUnlocked) return;
       try {
         const res = await fetch('/api/bot/pair/qr', {
           method: 'POST',
@@ -531,17 +581,17 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
         await refreshBusinessStatus();
       }
     },
-    [getBizHeaders, businessBotUserId, refreshBusinessStatus]
+    [authToken, isBusinessUnlocked, getBizHeaders, businessBotUserId, refreshBusinessStatus]
   );
 
   useEffect(() => {
-    if (sectionTab === 'connect' && mode === 'qrCode' && !botState?.isOnline && !isQrRequestedRef.current) {
+    if (isBusinessUnlocked && sectionTab === 'connect' && mode === 'qrCode' && !botState?.isOnline && !isQrRequestedRef.current) {
       isQrRequestedRef.current = true;
       requestQrCode(false).finally(() => {
         isQrRequestedRef.current = false;
       });
     }
-  }, [sectionTab, mode, botState?.isOnline, requestQrCode]);
+  }, [isBusinessUnlocked, sectionTab, mode, botState?.isOnline, requestQrCode]);
 
   // --- Store & Product Handlers ---
   const handleMainLogoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1033,7 +1083,8 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     new Set([...allCategories, ...filteredProducts.map((p) => p.category)])
   ).filter((cat) => filteredProducts.some((p) => p.category === cat));
 
-  if (!isAdmin && user.plan !== 'business') {
+  if (!isBusinessUnlocked) {
+    const isExpiredLock = subscriptionSummary?.status === 'EXPIRED';
     return (
       <div className="max-w-2xl mx-auto px-4 py-10">
         <div className="rounded-3xl bg-[#09090d] border border-amber-500/40 p-6 sm:p-8 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.65)]">
@@ -1043,16 +1094,19 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
             </div>
             <div>
               <h2 className="text-xl font-black text-amber-300 tracking-tight">
-                YASHI HALLS BUSINESS Workspace Locked
+                {isExpiredLock
+                  ? '30-Day BUSINESS Plan Expired & Locked'
+                  : 'YASHI HALLS BUSINESS Workspace Locked'}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Business Bot Store, Product Catalog, and YASHI HALLS Pay APK require an admin-approved BUSINESS subscription.
+                Business Bot Store, Product Catalog, and YASHI HALLS Pay APK unlock for 30 days on an admin-approved BUSINESS subscription.
               </p>
             </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-[#111118] border border-amber-500/20 text-xs text-slate-300 leading-relaxed">
-            Your current server subscription is <span className="font-mono font-bold text-white uppercase">{user.plan}</span>. Transfer the monthly BUSINESS package fee via bank transfer and upload your receipt to unlock the dedicated Luxury Black &amp; Gold Business Dashboard for 30 days.
+            Your current server subscription is <span className="font-mono font-bold text-white uppercase">{user.plan}</span>
+            {isExpiredLock ? ' (30-day cycle expired).' : '.'} Transfer the monthly BUSINESS package fee via bank transfer and upload your receipt to unlock (or renew) the dedicated Luxury Black &amp; Gold Business Dashboard for 30 days.
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -1064,7 +1118,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
               }}
               className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer whitespace-nowrap"
             >
-              Upgrade to BUSINESS
+              {isExpiredLock ? 'Renew BUSINESS (30 Days)' : 'Upgrade to BUSINESS'}
             </button>
             <button
               type="button"
@@ -1340,65 +1394,118 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
       )}
 
       {isMasterGloryAdmin && sectionTab === 'store' && (showDripKeyInput || dripStatus?.configured) && (
-        <div className="rounded-2xl bg-[#0c1424] border border-cyan-500/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs space-y-0.5">
-            <div className="font-bold text-cyan-300 flex items-center gap-2">
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>DripClient Panel Reseller Catalog Sync</span>
-              {dripStatus?.configured && (
-                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono">
-                  {dripStatus.lastProductCount || store?.products?.length || 45} Panels • {dripStatus.lastVariantCount || 205} Day Plans
-                </span>
+        <div className="rounded-2xl bg-[#0a1220] border border-emerald-500/30 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
+                <Wallet className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>DripClient Live Account Balance</span>
+              </div>
+              {dripStatus?.configured ? (
+                <div className="flex items-baseline gap-2.5 flex-wrap">
+                  <span className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums tracking-tight text-emerald-400">
+                    ${dripStatus.lastBalance ?? '0.00'}
+                  </span>
+                  <span className="text-sm font-bold font-mono text-emerald-300/80">
+                    {dripStatus.lastCurrency || 'USD'}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-xl font-bold text-amber-300">
+                  API Key Required
+                </div>
               )}
+              <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400 font-mono tabular-nums">
+                {dripStatus?.configured ? (
+                  <>
+                    <span className="text-slate-200 font-sans font-medium">
+                      {dripStatus.lastAccountName || 'DripClient Reseller'}
+                    </span>
+                    {dripStatus.lastAccountEmail && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{dripStatus.lastAccountEmail}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span>{dripStatus.lastProductCount || store?.products?.length || 45} Panels</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{dripStatus.lastVariantCount || 205} Day Plans</span>
+                    {dripStatus.lastBalanceCheckedAt && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Live {new Date(dripStatus.lastBalanceCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <span className="font-sans">
+                    Enter your DripClient API Key to view live balance and sync all panels into .panal
+                  </span>
+                )}
+              </div>
             </div>
-            <p className="text-[11px] text-slate-400">
-              {dripStatus?.configured
-                ? `Connected (${dripStatus.maskedKey})${dripStatus.lastBalance ? ` • Balance: $${dripStatus.lastBalance} ${dripStatus.lastCurrency || 'USD'}` : ''}`
-                : 'Enter your DripClient API Key to sync all panels, day durations & live stock into .panal'}
-            </p>
+
+            {!showDripKeyInput && (
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  disabled={isRefreshingDripBalance}
+                  onClick={() => {
+                    soundFX.playClick();
+                    void handleRefreshDripBalance(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingDripBalance ? 'animate-spin' : ''}`} />
+                  <span>{isRefreshingDripBalance ? 'Checking...' : 'Refresh Balance'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSyncingDrip}
+                  onClick={() => void handleSyncDripClient()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <span>{isSyncingDrip ? 'Syncing...' : 'Sync Panels'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDripKeyInput(true)}
+                  className="px-3 py-2 rounded-xl bg-[#141f35] border border-[#263656] text-xs font-semibold text-slate-300 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Update Key
+                </button>
+              </div>
+            )}
           </div>
-          {showDripKeyInput ? (
-            <form onSubmit={handleSyncDripClient} className="flex items-center gap-2">
+
+          {showDripKeyInput && (
+            <form onSubmit={handleSyncDripClient} className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
               <input
                 type="password"
                 value={dripApiKeyInput}
                 onChange={(e) => setDripApiKeyInput(e.target.value)}
                 placeholder="DripClient Bearer API Key"
-                className="bg-[#131d31] border border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none w-52"
+                className="flex-1 min-w-[200px] bg-[#131d31] border border-cyan-500/40 rounded-lg px-3 py-2 text-xs text-white focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={isSyncingDrip || !dripApiKeyInput.trim()}
-                className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {isSyncingDrip ? 'Syncing...' : 'Save & Sync'}
               </button>
               <button
                 type="button"
                 onClick={() => setShowDripKeyInput(false)}
-                className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                className="p-2 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close key editor"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </form>
-          ) : (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDripKeyInput(true)}
-                className="px-2.5 py-1.5 rounded-lg bg-[#141f35] border border-[#263656] text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
-              >
-                Update Key
-              </button>
-              <button
-                type="button"
-                disabled={isSyncingDrip}
-                onClick={() => void handleSyncDripClient()}
-                className="px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-bold text-[11px] hover:bg-cyan-500/30 cursor-pointer disabled:opacity-50"
-              >
-                {isSyncingDrip ? 'Syncing...' : 'Refresh Stock & Days'}
-              </button>
-            </div>
           )}
         </div>
       )}

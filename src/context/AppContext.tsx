@@ -245,6 +245,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Pairing Session State (isolated per customer)
   const [pairingSession, setPairingSession] = useState<PairingSession | null>(null);
   const wasOnlineRef = useRef<boolean>(false);
+  const lastServerPlanRef = useRef<'mini' | 'pro' | 'business'>('mini');
 
   // Cooldown timer - 24 hours (86400 seconds)
   const [cooldownSeconds, setCooldownSeconds] = useState<number>(() => {
@@ -352,6 +353,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSubscriptionSummary(sub);
     const serverPlan: 'mini' | 'pro' | 'business' =
       sub.plan === 'business' ? 'business' : sub.plan === 'pro' ? 'pro' : 'mini';
+    const prevPlan = lastServerPlanRef.current;
+    lastServerPlanRef.current = serverPlan;
+    if (prevPlan !== 'mini' && serverPlan === 'mini' && sub.status === 'EXPIRED') {
+      addToast('Your 30-day plan expired and features are now locked to MINI.', 'error');
+    }
     const slots = serverPlan === 'business' ? 25 : serverPlan === 'pro' ? 5 : 1;
     setUser((prev) => ({
       ...prev,
@@ -359,7 +365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       botSlotsTotal: slots,
       ownedPlans: serverPlan === 'mini' ? ['mini'] : ['mini', serverPlan],
     }));
-  }, []);
+  }, [addToast]);
 
   const refreshSubscription = useCallback(async () => {
     await fetchPublicBillingConfig();
@@ -428,8 +434,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isAuthenticated || !authToken) return;
     refreshSubscription();
     const subInterval = setInterval(refreshSubscription, 30000);
-    return () => clearInterval(subInterval);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSubscription();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      clearInterval(subInterval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
   }, [isAuthenticated, authToken, refreshSubscription]);
+
+  // Schedule exact 30-day expiry check so locked state kicks in immediately on expiry
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !authToken ||
+      subscriptionSummary?.status !== 'ACTIVE' ||
+      !subscriptionSummary?.expiresAt
+    ) {
+      return;
+    }
+    const expiryMs = Date.parse(subscriptionSummary.expiresAt);
+    if (!Number.isFinite(expiryMs)) return;
+    const msUntilExpiry = expiryMs - Date.now();
+    if (msUntilExpiry <= 0) {
+      void refreshSubscription();
+      return;
+    }
+    // Check in <= 6 hour chunks (avoids 32-bit setTimeout overflow for 30-day waits)
+    const delayMs = Math.min(msUntilExpiry + 500, 21_600_000);
+    const timer = setTimeout(() => {
+      void refreshSubscription();
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, authToken, subscriptionSummary?.status, subscriptionSummary?.expiresAt, refreshSubscription]);
 
   // Real Backend Status Polling - Isolated per Customer
   const refreshBotStatus = useCallback(async () => {
@@ -1232,6 +1274,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setServerLogs([]);
       setPairingSession(null);
       wasOnlineRef.current = false;
+      lastServerPlanRef.current = 'mini';
       addToast('Signed out from YASHI HALLS successfully.', 'info');
     }
   };

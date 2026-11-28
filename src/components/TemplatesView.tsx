@@ -3,15 +3,12 @@ import {
   Bot, 
   Crown, 
   Building2, 
-  Coins, 
   ArrowRight, 
-  CheckCircle2, 
-  Zap, 
   Link as LinkIcon, 
   Check, 
   Lock,
   Layers,
-  Sparkles
+  Clock
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
@@ -24,14 +21,18 @@ export const TemplatesView: React.FC = () => {
     setSelectedTemplateForDeploy, 
     setOpenDeployModal, 
     setActiveTab, 
-    user, 
-    coins, 
-    changePlan, 
-    setPlanToPurchase 
+    user,
+    billingConfig,
+    subscriptionSummary,
+    navigateToSubscription,
   } = useApp();
 
   const handleDeploy = (tpl: BotTemplate) => {
     soundFX.playClick();
+    if ((tpl.id === 'tpl-yashi-halls-pro' || tpl.costCoins > 0) && user.plan === 'mini') {
+      navigateToSubscription('pro');
+      return;
+    }
     setSelectedTemplateForDeploy(tpl);
     setOpenDeployModal(true);
   };
@@ -40,6 +41,12 @@ export const TemplatesView: React.FC = () => {
     soundFX.playClick();
     setActiveTab('deployments');
   };
+
+  const proPriceLkr = billingConfig?.packagePricesLkr?.pro ?? 500;
+  const bizPriceLkr = billingConfig?.packagePricesLkr?.business ?? 1000;
+  const daysRemaining = subscriptionSummary?.daysRemaining ?? 30;
+  const isProUnlocked = user.plan === 'pro' || user.plan === 'business';
+  const isBusinessUnlocked = user.plan === 'business';
 
   const miniTemplate = BOT_TEMPLATES[0];
   const proTemplate = BOT_TEMPLATES[1] || BOT_TEMPLATES[0];
@@ -65,15 +72,21 @@ export const TemplatesView: React.FC = () => {
               <span>YASHI HALLS Plan Architecture</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-              MINI is free forever. PRO and BUSINESS unlock multi-session containers and VIP fleet automation.
+              MINI is free forever. PRO &amp; BUSINESS unlock on purchase for 30 days and auto-lock on expiry.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <div className="px-3 py-1 rounded-full bg-[#081220] border border-[#162740] text-xs font-mono text-slate-300 flex items-center gap-1.5">
-              <Coins className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-white font-bold">{coins}</span>
-              <span className="text-slate-400">coins in wallet</span>
+              <Clock className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="text-white font-bold uppercase">{user.plan}</span>
+              <span className="text-slate-400">
+                {user.plan === 'mini'
+                  ? subscriptionSummary?.status === 'EXPIRED'
+                    ? '· Expired (Locked)'
+                    : '· Free Tier'
+                  : `· ${daysRemaining}d left`}
+              </span>
             </div>
           </div>
         </div>
@@ -94,12 +107,12 @@ export const TemplatesView: React.FC = () => {
                   <span>MINI PLAN</span>
                 </span>
                 <span className="text-[10px] font-mono font-bold text-emerald-300 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40">
-                  FREE
+                  FREE FOREVER
                 </span>
               </div>
 
               <div className="text-2xl font-black text-white font-mono">
-                0 <span className="text-xs font-normal text-slate-400">Coins</span>
+                LKR 0 <span className="text-xs font-normal text-slate-400">/ Lifetime</span>
               </div>
 
               <p className="text-xs text-slate-400 leading-relaxed">
@@ -117,26 +130,26 @@ export const TemplatesView: React.FC = () => {
             </div>
 
             <button
-              onClick={() => changePlan('mini')}
-              disabled={user.plan === 'mini'}
-              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all ${
+              type="button"
+              onClick={() => navigateToSubscription('pro')}
+              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 user.plan === 'mini'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-default font-black'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black'
                   : 'bg-[#0f1d32] hover:bg-[#152844] text-white border border-[#1b3152]'
               }`}
             >
-              {user.plan === 'mini' ? 'CURRENT PLAN ✓' : 'SELECT MINI (FREE)'}
+              {user.plan === 'mini' ? 'CURRENT PLAN ✓' : 'INCLUDED WITH TIER'}
             </button>
           </div>
 
-          {/* 2. PRO PLAN — PAID (10 COINS) */}
+          {/* 2. PRO PLAN — PAID (30 DAYS AUTO-LOCK) */}
           <div className={`p-4 sm:p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 relative transition-all ${
             user.plan === 'pro'
               ? 'border-cyan-400 bg-gradient-to-b from-[#06182c] to-[#040813] shadow-[0_0_30px_rgba(0,240,255,0.3)]'
               : 'border-cyan-500/40 bg-gradient-to-b from-[#081524] to-[#060C18]'
           }`}>
             <span className="absolute -top-2.5 right-4 px-2 py-0.5 rounded-full bg-cyan-500 text-slate-950 font-black text-[9px] uppercase tracking-wider shadow">
-              POPULAR
+              {user.plan === 'pro' ? `ACTIVE · ${daysRemaining}D` : '30 DAYS ACCESS'}
             </span>
 
             <div className="space-y-3">
@@ -145,15 +158,15 @@ export const TemplatesView: React.FC = () => {
                   <Crown className="w-4 h-4 text-cyan-400" />
                   <span>PRO PLAN</span>
                 </span>
-                <span className="text-[10px] font-mono font-bold text-cyan-300 px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40">
-                  10 COINS
+                <span className="text-[10px] font-mono font-bold text-cyan-300 px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40 inline-flex items-center gap-1">
+                  {!isProUnlocked && <Lock className="w-2.5 h-2.5" />}
+                  <span>{isProUnlocked ? 'UNLOCKED' : 'LOCKED'}</span>
                 </span>
               </div>
 
-              <div className="text-2xl font-black text-cyan-400 font-mono flex items-center gap-1.5">
-                <Coins className="w-5 h-5 text-amber-400" />
-                <span>10</span>
-                <span className="text-xs font-normal text-slate-400">Coins</span>
+              <div className="text-2xl font-black text-cyan-400 font-mono flex items-baseline gap-1.5 tabular-nums">
+                <span>LKR {proPriceLkr.toLocaleString()}</span>
+                <span className="text-xs font-normal text-slate-400">/ 30 Days</span>
               </div>
 
               <p className="text-xs text-slate-300 leading-relaxed">
@@ -171,37 +184,36 @@ export const TemplatesView: React.FC = () => {
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                if (user.plan === 'pro') return;
-                if (user.ownedPlans?.includes('pro')) {
-                  changePlan('pro');
-                } else {
-                  setPlanToPurchase('pro');
-                }
+                soundFX.playClick();
+                navigateToSubscription('pro');
               }}
-              disabled={user.plan === 'pro'}
-              className={`w-full py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md ${
+              className={`w-full py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 user.plan === 'pro'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 cursor-default font-black'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                   : 'bg-gradient-to-r from-cyan-500 to-teal-400 hover:from-cyan-400 hover:to-teal-300 text-slate-950 shadow-[0_0_15px_rgba(0,240,255,0.4)]'
               }`}
             >
-              {user.plan === 'pro' 
-                ? 'CURRENT PLAN ✓' 
-                : user.ownedPlans?.includes('pro') 
-                ? 'ACTIVATE PRO' 
-                : 'BUY PRO (10 COINS)'}
+              {!isProUnlocked && <Lock className="w-3.5 h-3.5" />}
+              <span>
+                {user.plan === 'pro'
+                  ? `UNLOCKED (${daysRemaining}D LEFT)`
+                  : isBusinessUnlocked
+                  ? 'INCLUDED IN BUSINESS ✓'
+                  : `BUY PRO (LKR ${proPriceLkr.toLocaleString()})`}
+              </span>
             </button>
           </div>
 
-          {/* 3. BUSINESS PLAN — PAID (30 COINS) */}
+          {/* 3. BUSINESS PLAN — PAID (30 DAYS AUTO-LOCK) */}
           <div className={`p-4 sm:p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 relative transition-all ${
             user.plan === 'business'
               ? 'border-amber-400 bg-gradient-to-b from-[#241706] to-[#040813] shadow-[0_0_30px_rgba(251,191,36,0.3)]'
               : 'border-amber-500/40 bg-gradient-to-b from-[#181108] to-[#060C18]'
           }`}>
             <span className="absolute -top-2.5 right-4 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-400 text-slate-950 font-black text-[9px] uppercase tracking-wider shadow">
-              ENTERPRISE
+              {isBusinessUnlocked ? `ACTIVE · ${daysRemaining}D` : '30 DAYS ENTERPRISE'}
             </span>
 
             <div className="space-y-3">
@@ -210,15 +222,15 @@ export const TemplatesView: React.FC = () => {
                   <Building2 className="w-4 h-4 text-amber-400" />
                   <span>BUSINESS PLAN</span>
                 </span>
-                <span className="text-[10px] font-mono font-bold text-amber-300 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40">
-                  30 COINS
+                <span className="text-[10px] font-mono font-bold text-amber-300 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 inline-flex items-center gap-1">
+                  {!isBusinessUnlocked && <Lock className="w-2.5 h-2.5" />}
+                  <span>{isBusinessUnlocked ? 'UNLOCKED' : 'LOCKED'}</span>
                 </span>
               </div>
 
-              <div className="text-2xl font-black text-amber-400 font-mono flex items-center gap-1.5">
-                <Coins className="w-5 h-5 text-amber-400" />
-                <span>30</span>
-                <span className="text-xs font-normal text-slate-400">Coins</span>
+              <div className="text-2xl font-black text-amber-400 font-mono flex items-baseline gap-1.5 tabular-nums">
+                <span>LKR {bizPriceLkr.toLocaleString()}</span>
+                <span className="text-xs font-normal text-slate-400">/ 30 Days</span>
               </div>
 
               <p className="text-xs text-amber-200/80 leading-relaxed">
@@ -236,26 +248,23 @@ export const TemplatesView: React.FC = () => {
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                if (user.plan === 'business') return;
-                if (user.ownedPlans?.includes('business')) {
-                  changePlan('business');
-                } else {
-                  setPlanToPurchase('business');
-                }
+                soundFX.playClick();
+                navigateToSubscription('business');
               }}
-              disabled={user.plan === 'business'}
-              className={`w-full py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md ${
+              className={`w-full py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 ${
                 user.plan === 'business'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 cursor-default font-black'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                   : 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-yellow-300 text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.4)]'
               }`}
             >
-              {user.plan === 'business' 
-                ? 'CURRENT PLAN ✓' 
-                : user.ownedPlans?.includes('business') 
-                ? 'ACTIVATE BUSINESS' 
-                : 'BUY BUSINESS (30 COINS)'}
+              {!isBusinessUnlocked && <Lock className="w-3.5 h-3.5" />}
+              <span>
+                {user.plan === 'business'
+                  ? `UNLOCKED (${daysRemaining}D LEFT)`
+                  : `BUY BUSINESS (LKR ${bizPriceLkr.toLocaleString()})`}
+              </span>
             </button>
           </div>
         </div>

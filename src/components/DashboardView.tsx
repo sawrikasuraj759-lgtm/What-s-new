@@ -24,7 +24,8 @@ import {
   Brain,
   Gauge,
   ChevronRight,
-  Zap
+  Zap,
+  Lock
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
@@ -55,10 +56,12 @@ export const DashboardView: React.FC = () => {
   } = useApp();
 
   const isOnline = serverBotState?.isOnline ?? false;
-  const currentPlan = serverBotState?.config?.plan || user.plan;
+  const currentPlan = user.plan;
   const isBusiness = currentPlan === 'business';
   const isPro = currentPlan === 'pro';
   const isProOrBusiness = isPro || isBusiness;
+  const isMini = !isProOrBusiness;
+  const daysRemaining = subscriptionSummary?.daysRemaining ?? 30;
   const proPriceLkr = billingConfig?.packagePricesLkr?.pro ?? 500;
   const bizPriceLkr = billingConfig?.packagePricesLkr?.business ?? 1000;
   const runningCount = isOnline ? 1 : 0;
@@ -129,8 +132,14 @@ export const DashboardView: React.FC = () => {
           <div className="space-y-2 z-10 max-w-lg">
             {/* Plan Badge */}
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/60 border border-cyan-400/50 text-cyan-300 text-[10px] font-mono font-bold uppercase tracking-wider shadow-[0_0_12px_rgba(0,240,255,0.25)]">
-              {isBusiness ? <Crown className="w-3 h-3 text-amber-400" /> : isPro ? <Crown className="w-3 h-3 text-cyan-400" /> : <Crown className="w-3 h-3 text-cyan-400" />}
-              <span>{isBusiness ? 'BUSINESS FLEET' : isPro ? 'PRO PLAN' : 'MINI PLAN (FREE)'}</span>
+              <Crown className={`w-3 h-3 ${isBusiness ? 'text-amber-400' : 'text-cyan-400'}`} />
+              <span>
+                {isBusiness
+                  ? `BUSINESS FLEET · ${daysRemaining}D LEFT`
+                  : isPro
+                  ? `PRO PLAN · ${daysRemaining}D LEFT`
+                  : 'MINI PLAN (FREE)'}
+              </span>
             </div>
 
             {/* Main Headline */}
@@ -194,9 +203,13 @@ export const DashboardView: React.FC = () => {
         <button
           type="button"
           onClick={() => navigateToSubscription('pro')}
-          className="py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-[#00F0FF] to-[#00D2FF] text-slate-950 font-black shadow-[0_0_18px_rgba(0,240,255,0.4)] whitespace-nowrap"
+          className={`py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+            isMini
+              ? 'bg-gradient-to-r from-[#00F0FF] to-[#00D2FF] text-slate-950 font-black shadow-[0_0_18px_rgba(0,240,255,0.4)]'
+              : 'text-emerald-300 hover:text-white hover:bg-[#0c1626]'
+          }`}
         >
-          <Crown className="w-3.5 h-3.5 text-slate-950 shrink-0" />
+          <Crown className={`w-3.5 h-3.5 shrink-0 ${isMini ? 'text-slate-950' : 'text-emerald-400'}`} />
           <span>MINI</span>
           <span className="text-[10px] font-mono opacity-80">(FREE)</span>
         </button>
@@ -207,12 +220,20 @@ export const DashboardView: React.FC = () => {
             soundFX.playClick();
             navigateToSubscription('pro');
           }}
-          className="py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 text-cyan-300 hover:text-white hover:bg-[#0c1626] transition-all whitespace-nowrap cursor-pointer"
+          className={`py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+            isPro
+              ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 font-black shadow-[0_0_18px_rgba(0,240,255,0.4)]'
+              : 'text-cyan-300 hover:text-white hover:bg-[#0c1626]'
+          }`}
         >
-          <Zap className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          {isProOrBusiness ? (
+            <Zap className={`w-3.5 h-3.5 shrink-0 ${isPro ? 'text-slate-950' : 'text-cyan-400'}`} />
+          ) : (
+            <Lock className="w-3 h-3 text-cyan-400/80 shrink-0" />
+          )}
           <span>PRO</span>
-          <span className="text-[10px] font-mono tabular-nums text-cyan-300">
-            LKR {proPriceLkr.toLocaleString()}
+          <span className={`text-[10px] font-mono tabular-nums ${isPro ? 'text-slate-950/80' : 'text-cyan-300'}`}>
+            {isPro ? `${daysRemaining}d` : `LKR ${proPriceLkr.toLocaleString()}`}
           </span>
         </button>
 
@@ -222,13 +243,21 @@ export const DashboardView: React.FC = () => {
             soundFX.playClick();
             navigateToSubscription('business');
           }}
-          className="py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 text-amber-300 hover:text-amber-200 hover:bg-[#16130b] transition-all whitespace-nowrap cursor-pointer"
+          className={`py-2.5 px-2 sm:px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+            isBusiness
+              ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black shadow-[0_0_18px_rgba(251,191,36,0.4)]'
+              : 'text-amber-300 hover:text-amber-200 hover:bg-[#16130b]'
+          }`}
         >
-          <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          {isBusiness ? (
+            <Crown className="w-3.5 h-3.5 text-slate-950 shrink-0" />
+          ) : (
+            <Lock className="w-3 h-3 text-amber-400/80 shrink-0" />
+          )}
           <span className="hidden sm:inline">BUSINESS</span>
           <span className="sm:hidden">BIZ</span>
-          <span className="text-[10px] font-mono tabular-nums text-amber-300">
-            LKR {bizPriceLkr.toLocaleString()}
+          <span className={`text-[10px] font-mono tabular-nums ${isBusiness ? 'text-slate-950/80' : 'text-amber-300'}`}>
+            {isBusiness ? `${daysRemaining}d` : `LKR ${bizPriceLkr.toLocaleString()}`}
           </span>
         </button>
       </div>
@@ -703,14 +732,15 @@ export const DashboardView: React.FC = () => {
             }`}
           >
             {!isProOrBusiness && (
-              <span className="absolute top-1.5 right-1.5 px-1 rounded bg-purple-500/20 text-[9px] font-mono text-purple-300">
-                PRO
+              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-purple-500/20 text-[9px] font-mono text-purple-300 inline-flex items-center gap-0.5">
+                <Lock className="w-2.5 h-2.5" />
+                <span>PRO</span>
               </span>
             )}
             <div className="text-[10px] text-slate-400">Anti-Link Defense</div>
             <div className="text-xs font-bold mt-0.5 flex items-center gap-1.5">
               <span className={`w-2 h-2 rounded-full ${serverBotState?.config.antiLink && isProOrBusiness ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-              <span>{serverBotState?.config.antiLink && isProOrBusiness ? 'Enabled' : 'Disabled'}</span>
+              <span>{!isProOrBusiness ? 'Locked (PRO)' : serverBotState?.config.antiLink ? 'Enabled' : 'Disabled'}</span>
             </div>
           </button>
 
@@ -724,14 +754,15 @@ export const DashboardView: React.FC = () => {
             }`}
           >
             {!isProOrBusiness && (
-              <span className="absolute top-1.5 right-1.5 px-1 rounded bg-purple-500/20 text-[9px] font-mono text-purple-300">
-                PRO
+              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-purple-500/20 text-[9px] font-mono text-purple-300 inline-flex items-center gap-0.5">
+                <Lock className="w-2.5 h-2.5" />
+                <span>PRO</span>
               </span>
             )}
             <div className="text-[10px] text-slate-400">Anti-Spam Rate</div>
             <div className="text-xs font-bold mt-0.5 flex items-center gap-1.5">
               <span className={`w-2 h-2 rounded-full ${serverBotState?.config.antiSpam && isProOrBusiness ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-              <span>{serverBotState?.config.antiSpam && isProOrBusiness ? 'Enabled' : 'Disabled'}</span>
+              <span>{!isProOrBusiness ? 'Locked (PRO)' : serverBotState?.config.antiSpam ? 'Enabled' : 'Disabled'}</span>
             </div>
           </button>
 

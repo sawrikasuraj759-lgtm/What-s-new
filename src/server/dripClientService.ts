@@ -41,6 +41,7 @@ interface EncryptedSecretBlob {
 interface DripClientVaultData {
   encryptedApiKey?: EncryptedSecretBlob;
   lastSyncedAt?: string;
+  lastBalanceCheckedAt?: string;
   lastAccountEmail?: string;
   lastAccountName?: string;
   lastBalance?: string;
@@ -267,6 +268,7 @@ export function getDripClientStatus(tenantId: string) {
       source: 'none' as const,
       maskedKey: '',
       lastSyncedAt: null,
+      lastBalanceCheckedAt: null,
       lastAccountEmail: null,
       lastAccountName: null,
       lastBalance: null,
@@ -282,6 +284,7 @@ export function getDripClientStatus(tenantId: string) {
     source,
     maskedKey: maskDripClientKey(apiKey),
     lastSyncedAt: vault.lastSyncedAt || null,
+    lastBalanceCheckedAt: vault.lastBalanceCheckedAt || vault.lastSyncedAt || null,
     lastAccountEmail: vault.lastAccountEmail || null,
     lastAccountName: vault.lastAccountName || null,
     lastBalance: vault.lastBalance || null,
@@ -342,6 +345,33 @@ async function dripClientGet<T = any>(endpoint: 'balance.php' | 'products.php', 
 
 export async function fetchDripClientBalance(apiKey: string): Promise<DripClientBalanceResponse> {
   return dripClientGet<DripClientBalanceResponse>('balance.php', apiKey);
+}
+
+export async function refreshLiveDripClientBalance(tenantId: string) {
+  if (!isMasterGloryAdminTenant(tenantId)) {
+    throw new Error('DripClient API access is strictly restricted to Master Admin (sawrikasuraj759@gmail.com).');
+  }
+  const { apiKey } = resolveDripClientApiKey(tenantId);
+  if (!apiKey) {
+    return { live: false, status: getDripClientStatus(tenantId) };
+  }
+  const accountInfo = await fetchDripClientBalance(apiKey);
+  const existingVault = readVault(tenantId);
+  const checkedAt = new Date().toISOString();
+  const nextVault: DripClientVaultData = {
+    ...existingVault,
+    lastBalanceCheckedAt: checkedAt,
+    ...(accountInfo.email ? { lastAccountEmail: accountInfo.email } : {}),
+    ...(accountInfo.name ? { lastAccountName: accountInfo.name } : {}),
+    ...(accountInfo.balance !== undefined ? { lastBalance: String(accountInfo.balance) } : {}),
+    ...(accountInfo.currency ? { lastCurrency: accountInfo.currency } : {}),
+  };
+  writeVault(tenantId, nextVault);
+  return {
+    live: true,
+    account: accountInfo,
+    status: getDripClientStatus(tenantId),
+  };
 }
 
 export async function fetchDripClientProducts(apiKey: string): Promise<DripClientVariantItem[]> {
@@ -643,6 +673,7 @@ export async function syncDripClientProductsToStore(
   const syncedAt = new Date().toISOString();
   const vault = readVault(tenantId);
   vault.lastSyncedAt = syncedAt;
+  vault.lastBalanceCheckedAt = syncedAt;
   vault.lastProductCount = nextProducts.length;
   vault.lastVariantCount = variants.length;
   if (accountInfo) {
