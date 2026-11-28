@@ -554,7 +554,8 @@ export function isMasterGloryAdminTenant(tenantId: string): boolean {
   const base = clean.replace(/__business$/, '');
   if (
     base === 'user_sawrikasuraj759_gmail_com' ||
-    base === 'user-sawrikasuraj759'
+    base === 'user-sawrikasuraj759' ||
+    base === 'user-sawrikasuraj'
   ) {
     return true;
   }

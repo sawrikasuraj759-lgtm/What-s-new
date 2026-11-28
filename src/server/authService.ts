@@ -3,6 +3,9 @@ import fs from 'fs';
 import https from 'https';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
+import { adminStore } from './adminStore';
+
+const syncedPrincipalKeys = new Set<string>();
 
 export const AUTHORIZED_ADMIN_EMAILS = [
   'sawrikasuraj9@gmail.com',
@@ -219,13 +222,22 @@ export async function resolveAuthPrincipal(req: Request): Promise<AuthenticatedP
   const token = extractBearerToken(req);
   if (!token) return null;
   const dotCount = (token.match(/\./g) || []).length;
+  let principal: AuthenticatedPrincipal | null = null;
   if (dotCount === 2) {
-    return verifyFirebaseIdToken(token);
+    principal = await verifyFirebaseIdToken(token);
+  } else if (dotCount === 1) {
+    principal = verifySessionToken(token);
   }
-  if (dotCount === 1) {
-    return verifySessionToken(token);
+  if (principal?.uid && principal?.email) {
+    const syncKey = `${principal.uid}:${principal.email}`;
+    if (!syncedPrincipalKeys.has(syncKey)) {
+      syncedPrincipalKeys.add(syncKey);
+      try {
+        adminStore.syncCustomer(principal.uid, principal.email, principal.username);
+      } catch {}
+    }
   }
-  return null;
+  return principal;
 }
 
 export async function requireAuthenticatedUser(req: Request, res: Response, next: NextFunction) {

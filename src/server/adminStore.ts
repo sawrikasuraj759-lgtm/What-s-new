@@ -332,7 +332,10 @@ class AdminStore {
       if (!cust) return false;
       const idMatch = cust.id && String(cust.id).trim().toLowerCase() === clean;
       const emailMatch = cust.email && String(cust.email).trim().toLowerCase() === clean;
-      return idMatch || emailMatch;
+      const aliasMatch =
+        Array.isArray(cust.aliases) &&
+        cust.aliases.some((a: any) => String(a || '').trim().toLowerCase() === clean);
+      return idMatch || emailMatch || aliasMatch;
     });
     return key ? this.db.customers[key] : undefined;
   }
@@ -342,12 +345,25 @@ class AdminStore {
     const cleanId = String(id || "").trim();
     const existing = (cleanId ? this.getCustomer(cleanId) : undefined) || (cleanEmail ? this.getCustomer(cleanEmail) : undefined);
     if (existing) {
-      if (cleanEmail) existing.email = cleanEmail;
+      let aliasAdded = false;
+      if (cleanEmail && cleanEmail !== 'unknown') existing.email = cleanEmail;
+      if (cleanId && String(existing.id || '').trim().toLowerCase() !== cleanId.toLowerCase()) {
+        if (!Array.isArray(existing.aliases)) existing.aliases = [];
+        const hasAlias = existing.aliases.some((a: any) => String(a || '').trim().toLowerCase() === cleanId.toLowerCase());
+        if (!hasAlias) {
+          existing.aliases.push(cleanId);
+          aliasAdded = true;
+        }
+      }
       if (username) existing.username = username;
       if (plan) existing.plan = plan;
       if (typeof coins === "number") existing.coins = coins;
       existing.lastActive = new Date().toISOString();
-      this.saveDatabase(this.db);
+      if (aliasAdded) {
+        this.saveDatabaseImmediate(this.db);
+      } else {
+        this.saveDatabase(this.db);
+      }
       return existing;
     }
     const newCust = {

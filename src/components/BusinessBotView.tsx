@@ -111,7 +111,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   embedded = false,
   initialSection,
 }) => {
-  const { effectiveUserId, setActiveTab, addToast, user, isAdmin, navigateToSubscription } = useApp();
+  const { effectiveUserId, setActiveTab, addToast, user, isAdmin, navigateToSubscription, authToken } = useApp();
 
   // Completely isolated tenant ID for the separate Business Bot
   const businessBotUserId = `${effectiveUserId}__business`;
@@ -280,6 +280,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
   );
 
   const fetchBusinessStore = useCallback(async () => {
+    if (!authToken) return;
     try {
       const [res, dripRes] = await Promise.all([
         fetch('/api/business-store', { headers: getBizHeaders() }),
@@ -314,7 +315,7 @@ export const BusinessBotView: React.FC<BusinessBotViewProps> = ({
     } catch {
       // ignore
     }
-  }, [getBizHeaders, isMasterGloryAdmin]);
+  }, [authToken, getBizHeaders, isMasterGloryAdmin]);
 
   const handleSyncDripClient = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();

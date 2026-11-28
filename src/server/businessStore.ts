@@ -55,6 +55,22 @@ export const DEFAULT_CATEGORIES = [
   'OTHER',
 ];
 
+export const DEFAULT_PLACEHOLDER_IDS = new Set([
+  'prod-phanthom',
+  'prod-xreg',
+  'prod-balamod',
+  'prod-hgcheats',
+  'prod-rapidcore',
+  'prod-zrex',
+  'prod-gbox',
+  'prod-velora',
+  'prod-guild-glory',
+  'prod-drip-apkmod',
+  'prod-drip-wire',
+  'prod-brmods',
+  'prod-pato-orange',
+]);
+
 function createDefaultProducts(): BusinessProduct[] {
   const now = new Date().toISOString();
   return [
@@ -361,14 +377,49 @@ export function normalizeProductsWithCommands(products: BusinessProduct[]): Busi
 
 export function getBusinessStore(userId: string): BusinessStoreData {
   const filePath = getStoreFilePath(userId);
+  const masterTemplatePath = getStoreFilePath(MASTER_GLORY_BUSINESS_TENANT);
   if (fs.existsSync(filePath)) {
     try {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw);
-      const products: BusinessProduct[] = Array.isArray(parsed.products)
+      let products: BusinessProduct[] = Array.isArray(parsed.products)
         ? normalizeProductsWithCommands(parsed.products)
         : normalizeProductsWithCommands(createDefaultProducts());
-      return {
+      let categories: string[] =
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? parsed.categories
+          : [...DEFAULT_CATEGORIES];
+
+      const hasSyncedDrip = products.some((p) => p.source === 'dripclient' || p.id.startsWith('dc-prod-'));
+      const onlyDefaultPlaceholders =
+        products.length > 0 && products.every((p) => DEFAULT_PLACEHOLDER_IDS.has(p.id));
+      let upgradedFromMaster = false;
+
+      if (
+        !hasSyncedDrip &&
+        onlyDefaultPlaceholders &&
+        filePath !== masterTemplatePath &&
+        isMasterGloryAdminTenant(userId) &&
+        fs.existsSync(masterTemplatePath)
+      ) {
+        try {
+          const tplParsed = JSON.parse(fs.readFileSync(masterTemplatePath, 'utf-8'));
+          if (
+            Array.isArray(tplParsed?.products) &&
+            tplParsed.products.some((p: any) => p?.source === 'dripclient' || String(p?.id || '').startsWith('dc-prod-'))
+          ) {
+            products = normalizeProductsWithCommands(tplParsed.products);
+            if (Array.isArray(tplParsed?.categories) && tplParsed.categories.length > 0) {
+              categories = Array.from(new Set([...DEFAULT_CATEGORIES, ...categories, ...tplParsed.categories]));
+            }
+            upgradedFromMaster = true;
+          }
+        } catch {
+          // keep existing parsed data
+        }
+      }
+
+      const result: BusinessStoreData = {
         storeName: parsed.storeName || 'YASHI BUSINESS STORE',
         mainLogoUrl: parsed.mainLogoUrl || '',
         welcomeText:
@@ -379,12 +430,14 @@ export function getBusinessStore(userId: string): BusinessStoreData {
         orderInstructions:
           parsed.orderInstructions ||
           'මිලදී ගැනීම සඳහා අපගේ Owner සම්බන්ධ කරගන්න හෝ Payment Slip එක මෙහි එවන්න.',
-        categories: Array.isArray(parsed.categories) && parsed.categories.length > 0
-          ? parsed.categories
-          : [...DEFAULT_CATEGORIES],
+        categories,
         products,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
+      if (upgradedFromMaster) {
+        return saveBusinessStore(userId, result);
+      }
+      return result;
     } catch {
       // fall through to default creation
     }

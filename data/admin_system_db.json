@@ -9,14 +9,126 @@
       "isSuspended": false,
       "botStatus": "online",
       "createdAt": "2026-09-17T23:16:47.029Z",
-      "lastActive": "2026-11-10T03:05:05.849Z",
+      "lastActive": "2026-11-28T15:08:14.592Z",
       "adminNote": "Master Administrator & Owner Account",
       "mediaUsed": 12,
-      "aiUsed": 45
+      "aiUsed": 45,
+      "planActivatedAt": "2026-11-28T15:05:54.007Z",
+      "planExpiresAt": "2026-12-28T15:05:54.007Z",
+      "aliases": [
+        "qaGOVkbVXmYMVHOgmLmLRMVfKzj2"
+      ]
+    },
+    "8rmJ90hl4YZlDTFJ5fFmLMPnhy13": {
+      "id": "8rmJ90hl4YZlDTFJ5fFmLMPnhy13",
+      "email": "unknown",
+      "username": "Customer",
+      "plan": "business",
+      "coins": 500,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:57.739Z",
+      "lastActive": "2026-11-28T15:06:10.178Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "YzWHzXBKAQbmWwrzigETwKqzvHr1": {
+      "id": "YzWHzXBKAQbmWwrzigETwKqzvHr1",
+      "email": "nihimsheara92@gmail.com",
+      "username": "Nihim Sheara",
+      "plan": "mini",
+      "coins": 5,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:57.744Z",
+      "lastActive": "2026-11-28T15:06:10.177Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "coxX5sYqUwhsqWiWGQiouBbIUtm2": {
+      "id": "coxX5sYqUwhsqWiWGQiouBbIUtm2",
+      "email": "kpaka7057@gmail.com",
+      "username": "Noti Hacker",
+      "plan": "business",
+      "coins": 500,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:57.749Z",
+      "lastActive": "2026-11-28T15:06:10.174Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "ByPSQLPVVobDe7s0YjoSLu7bfeF2": {
+      "id": "ByPSQLPVVobDe7s0YjoSLu7bfeF2",
+      "email": "you596418@gmail.com",
+      "username": "You Tube",
+      "plan": "business",
+      "coins": 500,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:57.753Z",
+      "lastActive": "2026-11-28T15:06:10.176Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "vfV2RV3UX2TRBT5rvAV5PjvTWoc2": {
+      "id": "vfV2RV3UX2TRBT5rvAV5PjvTWoc2",
+      "email": "t98420519@gmail.com",
+      "username": "sawwa patiyah",
+      "plan": "business",
+      "coins": 500,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:58.115Z",
+      "lastActive": "2026-11-28T15:06:09.726Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "dsADFZiGGRblKvgQxpWDO4QX9uX2": {
+      "id": "dsADFZiGGRblKvgQxpWDO4QX9uX2",
+      "email": "priyanthaperara77@gmail.com",
+      "username": "Priyantha Perera",
+      "plan": "mini",
+      "coins": 5,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:58.117Z",
+      "lastActive": "2026-11-28T15:06:10.172Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
+    },
+    "rioP2JJih2d6dO445mBkiPxrZtp1": {
+      "id": "rioP2JJih2d6dO445mBkiPxrZtp1",
+      "email": "sudeerashehan77@gmail.com",
+      "username": "Shehan Sudeera",
+      "plan": "business",
+      "coins": 500,
+      "isSuspended": false,
+      "botStatus": "none",
+      "createdAt": "2026-11-28T15:04:58.118Z",
+      "lastActive": "2026-11-28T15:06:09.724Z",
+      "mediaUsed": 0,
+      "aiUsed": 0
     }
   },
   "purchaseRequests": [],
   "auditLogs": [
+    {
+      "id": "audit-1795878354008-lyt",
+      "timestamp": "2026-11-28T15:05:54.008Z",
+      "adminEmail": "sawrikasuraj759@gmail.com",
+      "action": "SUBSCRIPTION_PAYMENT_APPROVED",
+      "details": "Approved YH-SUB-340219-5352 for sawrikasuraj759@gmail.com -> Activated BUSINESS until 2026-12-28T15:05:54.007Z (LKR 1000)",
+      "targetId": "subreq-1795878340219-35ce9f"
+    },
+    {
+      "id": "audit-1795878340224-z7w",
+      "timestamp": "2026-11-28T15:05:40.224Z",
+      "adminEmail": "sawrikasuraj759@gmail.com",
+      "action": "SUBSCRIPTION_PAYMENT_SUBMITTED",
+      "details": "Submitted BUSINESS payment request YH-SUB-340219-5352 (LKR 1000, TxRef: 33445555443345)",
+      "targetId": "subreq-1795878340219-35ce9f"
+    },
     {
       "id": "audit-1793534064891-q0y",
       "timestamp": "2026-11-01T11:54:24.891Z",
