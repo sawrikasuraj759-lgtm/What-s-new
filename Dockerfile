@@ -1,4 +1,3 @@
-
 FROM node:20-slim
 
 # Install system dependencies
@@ -18,7 +17,7 @@ WORKDIR /app
 
 # Install dependencies
 COPY package*.json ./
-RUN npm config set allow-git all && npm install
+RUN npm install
 
 # Copy project source
 COPY . .
